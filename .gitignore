@@ -11,5 +11,6 @@ dist/
 .opencode/memory/
 *.vmap
 *.vpk
+refs/
 .opencode/
 PLAN.md

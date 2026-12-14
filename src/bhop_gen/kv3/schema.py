@@ -1,0 +1,280 @@
+"""Typed builders for a Source 2 ``.vmap`` document cloned from a reference template.
+
+The template (``data/template_ref.vmap.txt``) is the ground truth for every
+attribute: builders never invent keys, they deep-copy a prototype element taken
+from the template and patch only what the caller supplies (origin, angles,
+target names, brush dimensions).  ``clone()`` re-issues all element ids, so every
+attached element is a fresh DMX node.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections import Counter
+from functools import lru_cache
+from importlib.resources import files
+from typing import Final
+
+from bhop_gen.geometry.mesh import Box, fmt_float, scale_box
+from bhop_gen.kv3 import Element, clone, dump as kv3_dump, parse, walk
+
+Vec3 = tuple[float, float, float]
+
+TEMPLATE_RESOURCE: Final = "data/template_ref.vmap.txt"
+
+PREFIX_TYPE: Final = "$prefix_element$"
+ROOT_TYPE: Final = "CMapRootElement"
+WORLD_KEY: Final = "world"
+WORLD_TYPE: Final = "CMapWorld"
+CHILDREN_KEY: Final = "children"
+ENTITY_TYPE: Final = "CMapEntity"
+MESH_TYPE: Final = "CMapMesh"
+PROPERTIES_KEY: Final = "entity_properties"
+CLASSNAME_KEY: Final = "classname"
+TARGETNAME_KEY: Final = "targetname"
+TARGET_KEY: Final = "target"
+MATERIALS_KEY: Final = "materials"
+SKYNAME_KEY: Final = "skyname"
+MATERIAL_PREFIX: Final = "materials/"
+NODE_ID_KEY: Final = "nodeID"
+ORIGIN_KEY: Final = "origin"
+ANGLES_KEY: Final = "angles"
+
+ASSET_REFERENCES_KEY: Final = "map_asset_references"
+REFERENCE_TYPES_KEY: Final = "map_subasset_reference_types"
+REFERENCE_NAMES_KEY: Final = "map_subasset_reference_names"
+REFERENCE_COUNTS_KEY: Final = "map_subasset_reference_counts"
+ENTITY_REFERENCE_TYPE: Final = "entity"
+
+SPAWN_CLASSNAME: Final = "info_player_terrorist"
+SUN_CLASSNAME: Final = "light_environment"
+SKY_CLASSNAME: Final = "env_sky"
+TELEPORT_DESTINATION_CLASSNAME: Final = "info_teleport_destination"
+TRIGGER_TELEPORT_CLASSNAME: Final = "trigger_teleport"
+
+
+@lru_cache(maxsize=1)
+def template_text() -> str:
+    """The packaged reference template as KV3 text."""
+    return (files("bhop_gen") / TEMPLATE_RESOURCE).read_text(encoding="utf-8")
+
+
+def format_vec3(values: Vec3) -> str:
+    """Format a vector the way the template does (``"0 0 0.4147644043"``)."""
+    return " ".join(fmt_float(value) for value in values)
+
+
+def entity_classname(entity: Element) -> str:
+    """The ``classname`` of a ``CMapEntity``."""
+    return _string(_properties(entity), CLASSNAME_KEY)
+
+
+# --- internal helpers -------------------------------------------------------
+
+
+def _string(element: Element, key: str) -> str:
+    value = element.get(key)
+    if not isinstance(value, str):
+        raise ValueError(f"{element.type} without a string {key!r}")
+    return value
+
+
+def _element(element: Element, key: str, type_name: str) -> Element:
+    value = element.get(key)
+    if not isinstance(value, Element) or value.type != type_name:
+        raise ValueError(f"{element.type} without a {type_name!r} {key!r}")
+    return value
+
+
+def _properties(entity: Element) -> Element:
+    return _element(entity, PROPERTIES_KEY, "EditGameClassProps")
+
+
+def _world_children(world: Element) -> list[Element]:
+    """The live ``world.children`` list (mutations are visible in the document)."""
+    children = world.get(CHILDREN_KEY)
+    if not isinstance(children, list):
+        raise ValueError(f"{WORLD_TYPE} without a {CHILDREN_KEY!r} element_array")
+    return children
+
+
+def _set_vec3(element: Element, key: str, values: Vec3) -> None:
+    element.set(key, format_vec3(values), "vector3")
+
+
+def _max_node_id(*elements: Element) -> int:
+    highest = 0
+    for element in elements:
+        for node in walk(element):
+            value = node.get(NODE_ID_KEY)
+            if isinstance(value, str):
+                highest = max(highest, int(value))
+    return highest
+
+
+def _split_document(elements: list[Element]) -> tuple[Element, Element]:
+    """Return the ``($prefix_element$, CMapRootElement)`` pair of a parsed document."""
+    prefix = next((item for item in elements if item.type == PREFIX_TYPE), None)
+    root = next((item for item in elements if item.type == ROOT_TYPE), None)
+    if prefix is None or root is None:
+        raise ValueError(f"document must contain {PREFIX_TYPE!r} and {ROOT_TYPE!r}")
+    return prefix, root
+
+
+class MapDocument:
+    """A ``.vmap`` document assembled from template prototypes."""
+
+    def __init__(
+        self,
+        prefix: Element,
+        root: Element,
+        world: Element,
+        prototypes: dict[str, Element],
+        platform_prototype: Element,
+        asset_references: tuple[str, ...],
+        next_node_id: int,
+    ) -> None:
+        self.prefix = prefix
+        self.root = root
+        self.world = world
+        self._prototypes = prototypes
+        self._platform_prototype = platform_prototype
+        self._template_asset_references = asset_references
+        self._next_node_id = next_node_id
+
+    # -- construction --------------------------------------------------------
+    @classmethod
+    def from_template(cls, text: str | None = None) -> MapDocument:
+        """Parse ``text`` (default: the packaged template) and collect prototypes."""
+        prefix, root = _split_document(parse(template_text() if text is None else text))
+        world = _element(root, WORLD_KEY, WORLD_TYPE)
+
+        prototypes: dict[str, Element] = {}
+        platform: Element | None = None
+        for child in _world_children(world):
+            if child.type == ENTITY_TYPE:
+                prototypes[entity_classname(child)] = copy.deepcopy(child)
+            elif child.type == MESH_TYPE and platform is None:
+                platform = copy.deepcopy(child)
+        if platform is None:
+            raise ValueError(f"template {WORLD_TYPE} without a world-level {MESH_TYPE}")
+
+        references = prefix.get(ASSET_REFERENCES_KEY)
+        if not isinstance(references, list):
+            raise ValueError(f"{PREFIX_TYPE} without {ASSET_REFERENCES_KEY!r}")
+
+        return cls(
+            prefix=prefix,
+            root=root,
+            world=world,
+            prototypes=prototypes,
+            platform_prototype=platform,
+            asset_references=tuple(references),
+            next_node_id=_max_node_id(root) + 1,
+        )
+
+    # -- world contents ------------------------------------------------------
+    def _attach(self, element: Element) -> Element:
+        """Give ``element``'s subtree fresh ``nodeID``s and append it to ``world``."""
+        for node in walk(element):
+            if node.get_attr(NODE_ID_KEY) is not None:
+                node.set(NODE_ID_KEY, str(self._next_node_id), "int")
+                self._next_node_id += 1
+        _world_children(self.world).append(element)
+        return element
+
+    def clear_world(self) -> None:
+        """Drop every child of ``world`` (prototypes survive as independent copies)."""
+        del _world_children(self.world)[:]
+
+    def entities(self, classname: str | None = None) -> list[Element]:
+        """World-level ``CMapEntity`` elements, optionally filtered by classname."""
+        found = [child for child in _world_children(self.world) if child.type == ENTITY_TYPE]
+        if classname is None:
+            return found
+        return [entity for entity in found if entity_classname(entity) == classname]
+
+    def world_meshes(self) -> list[Element]:
+        """World-level ``CMapMesh`` elements (world brushes, not entity brushes)."""
+        return [child for child in _world_children(self.world) if child.type == MESH_TYPE]
+
+    # -- builders ------------------------------------------------------------
+    def _prototype(self, classname: str) -> Element:
+        try:
+            return self._prototypes[classname]
+        except KeyError:
+            raise ValueError(f"template has no {classname!r} entity") from None
+
+    def spawn_point(self, origin: Vec3) -> Element:
+        """``info_player_terrorist`` at ``origin``."""
+        entity = clone(self._prototype(SPAWN_CLASSNAME))
+        _set_vec3(entity, ORIGIN_KEY, origin)
+        return self._attach(entity)
+
+    def sun(self, origin: Vec3, angles: str) -> Element:
+        """``light_environment`` at ``origin`` with ``angles`` (``"pitch yaw roll"``)."""
+        entity = clone(self._prototype(SUN_CLASSNAME))
+        _set_vec3(entity, ORIGIN_KEY, origin)
+        entity.set(ANGLES_KEY, angles, "qangle")
+        return self._attach(entity)
+
+    def sky(self, origin: Vec3) -> Element:
+        """``env_sky`` at ``origin`` (keeps the template skyname)."""
+        entity = clone(self._prototype(SKY_CLASSNAME))
+        _set_vec3(entity, ORIGIN_KEY, origin)
+        return self._attach(entity)
+
+    def teleport_destination(self, origin: Vec3, targetname: str) -> Element:
+        """``info_teleport_destination`` at ``origin`` with ``targetname``."""
+        entity = clone(self._prototype(TELEPORT_DESTINATION_CLASSNAME))
+        _set_vec3(entity, ORIGIN_KEY, origin)
+        _properties(entity).set(TARGETNAME_KEY, targetname, "string")
+        return self._attach(entity)
+
+    def platform(self, box: Box) -> Element:
+        """World-level brush occupying ``box`` (template platform, rescaled)."""
+        return self._attach(scale_box(self._platform_prototype, box))
+
+    def trigger_teleport(self, box: Box, target: str) -> Element:
+        """``trigger_teleport`` owning one brush that fills ``box`` and teleports to ``target``."""
+        entity = clone(self._prototype(TRIGGER_TELEPORT_CLASSNAME))
+        children = entity.get(CHILDREN_KEY)
+        if not isinstance(children, list) or not children:
+            raise ValueError(f"{TRIGGER_TELEPORT_CLASSNAME} without a brush child")
+        mesh = scale_box(children[0], box)  # sets the mesh origin to box.center
+        entity.set(CHILDREN_KEY, [mesh], "element_array")
+        _set_vec3(entity, ORIGIN_KEY, box.center)
+        _properties(entity).set(TARGET_KEY, target, "string")
+        return self._attach(entity)
+
+    # -- metadata / output ---------------------------------------------------
+    def refresh_asset_metadata(self) -> None:
+        """Rebuild the prefix element's asset reference lists from the current world."""
+        entities = self.entities()
+        classnames = [entity_classname(entity) for entity in entities]
+        names = sorted(set(classnames))
+        counts = Counter(classnames)
+
+        references = set(self._template_asset_references)
+        for node in walk(self.root):
+            materials = node.get(MATERIALS_KEY)
+            if isinstance(materials, list):
+                references.update(materials)
+        for entity in self.entities(SKY_CLASSNAME):
+            skyname = _properties(entity).get(SKYNAME_KEY)
+            if isinstance(skyname, str) and skyname.startswith(MATERIAL_PREFIX):
+                references.add(skyname)
+
+        self.prefix.set(ASSET_REFERENCES_KEY, sorted(references), "string_array")
+        self.prefix.set(
+            REFERENCE_TYPES_KEY, [ENTITY_REFERENCE_TYPE] * len(entities), "string_array"
+        )
+        self.prefix.set(REFERENCE_NAMES_KEY, names, "string_array")
+        self.prefix.set(
+            REFERENCE_COUNTS_KEY, [str(counts[name]) for name in names], "int_array"
+        )
+
+    def dump(self) -> str:
+        """Validated KV3 text of the whole document."""
+        self.refresh_asset_metadata()
+        return kv3_dump([self.prefix, self.root])
