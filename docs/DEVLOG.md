@@ -59,3 +59,7 @@
 - `template_ref_schema.md` — hand-written schema notes for the digest.
 - `rc_help.txt` — `resourcecompiler.exe` usage dump.
 - Compile logs (`compile_baseline.log`, `compile_text.log`, `compile_bhop_test_v1.log`).
+
+### 2026-12-15 — In-game verification
+- Launched by copying `game\csgo_addons\bhop_ai\maps\bhop_test_v1.vpk` to `game\csgo\maps\` and running `map bhop_test_v1`: geometry, sky, lighting and the fell-off teleport work; no lighting bake step needed for the MVP.
+- Launch recipe: `cs2.exe -insecure -console +map <name>`. Backlog: launch helper (PLAN 1.5), 6-8 multiplayer spawns ~80 u apart (PLAN 3.2).
