@@ -15,6 +15,8 @@ Use this exact 3-tier cascade for all codebase inspection, log parsing, builds, 
 
 ## GPU, Python & CS2 Execution Rules (CRITICAL)
 - **Delegated Python & Test Execution:** Never run Python scripts, `pytest`, or `resourcecompiler.exe` directly in the main session. Always delegate them via the project cascade (`general` -> `cs2-builder` -> `general-reserv`) and instruct the subagent to invoke `.\.venv\Scripts\python.exe` (or `.\.venv\Scripts\pytest.exe`) explicitly.
+- **Telegraphic Reasoning:** Keep internal reasoning telegraphic, concise, and free of conversational filler to save Credits Pack tokens.
+- **Local Subagent Prompt Cap (CRITICAL):** Keep prompts to cs2-scout and cs2-builder strictly under 10 lines with ONE concrete goal; forbid complex PowerShell one-liners or full-file dumps (use Read/Grep/Glob or save command output to a file).
 - **Atomic Subagent Prompts:** Keep `cs2-builder` tasks scoped to 1 module or 1 build/test command per call (do not ask it to generate 3+ large files in a single turn).
 - **Sequential Local Calls Only:** NEVER invoke `cs2-scout` and `cs2-builder` in parallel (prevents model swapping/VRAM thrashing on 16 GB GPU).
 - **VRAM Protection Before Local Calls:** Ensure `cs2.exe` is not running before invoking `cs2-builder` (`Stop-Process -Name cs2 -ErrorAction SilentlyContinue` if needed), as CS2 + 30B model exceeds 16 GB VRAM.

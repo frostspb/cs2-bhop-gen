@@ -12,3 +12,4 @@ dist/
 *.vmap
 *.vpk
 .opencode/
+PLAN.md
