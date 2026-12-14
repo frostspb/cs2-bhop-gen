@@ -1,8 +1,8 @@
-﻿param(
+param(
     [string]$MapName = "bhop_test_v1"
 )
 
-$Cs2Exe = "D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+$Cs2Exe = "C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
 
 Start-Process $Cs2Exe -ArgumentList `
   "-insecure", `
