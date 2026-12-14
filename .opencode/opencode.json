@@ -1,0 +1,16 @@
+﻿{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "cs2-scout": {
+      "mode": "subagent",
+      "description": "Local 14B scout for CS2 Workshop Tools paths, KV3 .vmap templates, materials/models lookup, and compiler log parsing",
+      "model": "ollama/qwen3-fast:14b",
+      "tools": { "write": false, "edit": false, "bash": false }
+    },
+    "cs2-builder": {
+      "mode": "subagent",
+      "description": "Local 30B coder/runner for Python map generator modules, resourcecompiler.exe builds, and git operations",
+      "model": "ollama/qwen3-coder-fast:30b"
+    }
+  }
+}
