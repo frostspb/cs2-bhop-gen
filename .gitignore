@@ -11,3 +11,4 @@ dist/
 .opencode/memory/
 *.vmap
 *.vpk
+.opencode/
