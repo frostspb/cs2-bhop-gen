@@ -1,14 +1,23 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 
-from bhop_gen.cli import main
-from bhop_gen.geometry.mesh import aabb_box, mesh_world_aabb
+from bhop_gen.cli import build_document, main
+from bhop_gen.geometry.mesh import Box, aabb_box, mesh_world_aabb
+from bhop_gen.geometry.ramps import SurfRamp
+from bhop_gen.geometry.trajectory import generate
 from bhop_gen.kv3 import Element, parse, validate, walk, write
-from bhop_gen.kv3.schema import MapDocument
-from bhop_gen.layouts import linear_map
+from bhop_gen.kv3.schema import MapDocument, template_text
+from bhop_gen.layouts import (
+    DESTINATION_HEIGHT,
+    SPAWN_HEIGHT as LAYOUT_SPAWN_HEIGHT,
+    TELEPORT_MARGIN,
+    linear_map,
+    trajectory_map,
+)
 
 COUNT = 5
 SIZE = (512.0, 512.0, 64.0)
@@ -141,3 +150,261 @@ def test_cli_rejects_invalid_name(tmp_path: Path) -> None:
     target = tmp_path / "Bad-Name.vmap"
     assert main(["gen", "--name", "Bad-Name", "--out", str(target)]) == 2
     assert not target.exists()
+
+
+# --- (8) surf ramps --------------------------------------------------------
+
+
+RAMP = SurfRamp(
+    center=(600.0, 0.0, -64.0),
+    length=384.0,
+    base_width=128.0,
+    slope_deg=50.0,
+    heading=0.0,
+    side=1,
+)
+
+
+def _positions(mesh: Element) -> list[str]:
+    """The mesh's ``vertexData`` position stream (one ``"x y z"`` string per row)."""
+    mesh_data = mesh.get("meshData")
+    assert isinstance(mesh_data, Element)
+    vertex_data = mesh_data.get("vertexData")
+    assert isinstance(vertex_data, Element)
+    streams = vertex_data.get("streams")
+    assert isinstance(streams, list)
+    for stream in streams:
+        assert isinstance(stream, Element)
+        if stream.get("standardAttributeName") == "position":
+            data = stream.get("data")
+            assert isinstance(data, list)
+            return data
+    raise AssertionError("no position stream")
+
+
+def _node_ids(text: str) -> list[str]:
+    nodes = [node for element in parse(text) for node in walk(element)]
+    return [node.get("nodeID") for node in nodes if node.get("nodeID") is not None]
+
+
+@pytest.fixture
+def ramp_document() -> MapDocument:
+    """An empty world (template prototypes kept) for ramp-only assertions."""
+    document = MapDocument.from_template()
+    document.clear_world()
+    return document
+
+
+def test_ramp_mesh_aabb(ramp_document: MapDocument) -> None:
+    mesh = ramp_document.ramp(RAMP)
+    assert mesh in ramp_document.world_meshes()
+    low, high = mesh_world_aabb(mesh)
+    assert low == pytest.approx(RAMP.aabb.min, abs=1e-9)
+    assert high == pytest.approx(RAMP.aabb.max, abs=1e-9)
+
+
+def test_ramp_materials_are_asset_references(ramp_document: MapDocument) -> None:
+    mesh = ramp_document.ramp(RAMP)
+    mesh_data = mesh.get("meshData")
+    assert isinstance(mesh_data, Element)
+    materials = mesh_data.get("materials")
+    assert isinstance(materials, list) and materials
+    prefix = parse(ramp_document.dump())[0]
+    references = prefix.get("map_asset_references")
+    assert isinstance(references, list)
+    for material in materials:
+        assert material in references
+
+
+def test_ramps_get_unique_ids_and_keep_the_prototype(ramp_document: MapDocument) -> None:
+    before = _positions(ramp_document.wedge_prototype)
+    ramp_document.ramp(RAMP)
+    ramp_document.ramp(
+        SurfRamp(
+            center=(-600.0, 256.0, 0.0),
+            length=256.0,
+            base_width=192.0,
+            slope_deg=45.0,
+            heading=90.0,
+            side=-1,
+        )
+    )
+    ramp_document.platform(Box(center=(0.0, 0.0, -64.0), size=(256.0, 256.0, 128.0)))
+    assert _positions(ramp_document.wedge_prototype) == before
+    # The prototype itself never enters the world.
+    assert ramp_document.wedge_prototype not in ramp_document.world_meshes()
+
+    node_ids = _node_ids(ramp_document.dump())
+    assert len(node_ids) == len(set(node_ids))
+
+
+def test_dump_with_ramps_is_valid_and_roundtrips(ramp_document: MapDocument) -> None:
+    ramp_document.ramp(RAMP)
+    text = ramp_document.dump()
+    validate(text)
+    assert write(parse(text)) == text
+
+
+def test_from_template_rejects_a_wedge_without_exactly_one_mesh() -> None:
+    # The plain template: a root, but not exactly one CMapMesh.
+    with pytest.raises(ValueError):
+        MapDocument.from_template(wedge=template_text())
+    # The template's prefix element alone: no CMapRootElement at all.
+    with pytest.raises(ValueError):
+        MapDocument.from_template(wedge=write([parse(template_text())[0]]))
+
+
+# --- (9) trajectory layouts -------------------------------------------------
+
+TRAJECTORY_BOUNDS_FLOOR_DROP = 512.0
+TRAJECTORY_TRIGGER_TOP_OFFSET = 16.0
+
+
+def _entity_origin(document: MapDocument, classname: str) -> tuple[float, float, float]:
+    entities = document.entities(classname)
+    assert len(entities) == 1
+    origin = entities[0].get("origin")
+    assert isinstance(origin, str)
+    return _vec3(origin)
+
+
+def test_trajectory_map_platforms_only() -> None:
+    trajectory = generate(count=8, seed=1)
+    document = trajectory_map(trajectory)
+
+    meshes = document.world_meshes()
+    assert len(meshes) == len(trajectory.platforms) == 8
+    for mesh, platform in zip(meshes, trajectory.platforms):
+        low, high = mesh_world_aabb(mesh)
+        assert low == pytest.approx(platform.aabb.min, abs=1e-9)
+        assert high == pytest.approx(platform.aabb.max, abs=1e-9)
+
+    first = trajectory.platforms[0]
+    assert first.center == pytest.approx((0.0, 0.0, 0.0))
+    spawn = _entity_origin(document, "info_player_terrorist")
+    assert spawn[0] == pytest.approx(first.center[0], abs=1e-9)
+    assert spawn[1] == pytest.approx(first.center[1], abs=1e-9)
+    assert spawn[2] == pytest.approx(first.center[2] + LAYOUT_SPAWN_HEIGHT, abs=1e-9)
+
+    destination = _entity_origin(document, "info_teleport_destination")
+    assert destination[0] == pytest.approx(first.center[0], abs=1e-9)
+    assert destination[1] == pytest.approx(first.center[1], abs=1e-9)
+    assert destination[2] == pytest.approx(first.center[2] + DESTINATION_HEIGHT, abs=1e-9)
+
+    bounds = trajectory.bounds
+    center_x, center_y, _ = bounds.center
+    sun = _entity_origin(document, "light_environment")
+    assert sun == pytest.approx((center_x, center_y, bounds.max[2] + 256.0), abs=1e-9)
+    sky = _entity_origin(document, "env_sky")
+    assert sky == pytest.approx((center_x, center_y, bounds.max[2]), abs=1e-9)
+
+    triggers = document.entities("trigger_teleport")
+    assert len(triggers) == 1
+    assert _properties(triggers[0]).get("target") == TARGET_NAME
+    children = triggers[0].get("children")
+    assert isinstance(children, list) and len(children) == 1
+    low, high = mesh_world_aabb(children[0])
+    assert low[0] == pytest.approx(bounds.min[0] - TELEPORT_MARGIN, abs=1e-9)
+    assert low[1] == pytest.approx(bounds.min[1] - TELEPORT_MARGIN, abs=1e-9)
+    assert high[0] == pytest.approx(bounds.max[0] + TELEPORT_MARGIN, abs=1e-9)
+    assert high[1] == pytest.approx(bounds.max[1] + TELEPORT_MARGIN, abs=1e-9)
+    lowest_top = min(platform.center[2] for platform in trajectory.platforms)
+    assert high[2] == pytest.approx(lowest_top - TRAJECTORY_TRIGGER_TOP_OFFSET, abs=1e-9)
+    assert low[2] == pytest.approx(bounds.min[2] - TRAJECTORY_BOUNDS_FLOOR_DROP, abs=1e-9)
+
+    text = document.dump()
+    validate(text)
+    assert write(parse(text)) == text
+
+
+def test_trajectory_map_with_ramps() -> None:
+    trajectory = generate(count=13, seed=1, ramp_every=4)
+    assert [segment for segment, _ in trajectory.ramps] == [3, 7, 11]
+    document = trajectory_map(trajectory)
+
+    meshes = document.world_meshes()
+    assert len(meshes) == 13 + 3
+    for mesh, platform in zip(meshes[:13], trajectory.platforms):
+        low, high = mesh_world_aabb(mesh)
+        assert low == pytest.approx(platform.aabb.min, abs=1e-9)
+        assert high == pytest.approx(platform.aabb.max, abs=1e-9)
+    for mesh, (_, ramp) in zip(meshes[13:], trajectory.ramps):
+        low, high = mesh_world_aabb(mesh)
+        assert low == pytest.approx(ramp.aabb.min, abs=1e-9)
+        assert high == pytest.approx(ramp.aabb.max, abs=1e-9)
+
+    trigger = document.entities("trigger_teleport")[0]
+    children = trigger.get("children")
+    assert isinstance(children, list) and len(children) == 1
+    low, high = mesh_world_aabb(children[0])
+    all_aabbs = [platform.aabb for platform in trajectory.platforms]
+    all_aabbs.extend(ramp.aabb for _, ramp in trajectory.ramps)
+    for aabb in all_aabbs:
+        assert low[0] <= aabb.min[0] and low[1] <= aabb.min[1]
+        assert high[0] >= aabb.max[0] and high[1] >= aabb.max[1]
+
+    text = document.dump()
+    validate(text)
+    assert write(parse(text)) == text
+
+
+def _mask_ids(text: str) -> str:
+    """Replace fresh per-document GUIDs and reference ids with placeholders."""
+    text = re.sub(
+        r'"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"',
+        '"<guid>"',
+        text,
+    )
+    return re.sub(r'("referenceID" "uint64" )"0x[0-9a-fA-F]+"', r'\1"<ref>"', text)
+
+
+def test_build_document_keeps_the_linear_default() -> None:
+    # Two separate documents get fresh GUIDs, so compare them modulo ids.
+    assert _mask_ids(build_document(5, 0, 0).dump()) == _mask_ids(linear_map(5).dump())
+
+    trajectory_document = build_document(12, 1, 4)
+    trajectory = generate(count=12, seed=1, ramp_every=4)
+    assert [segment for segment, _ in trajectory.ramps] == [3, 7]
+    # 12 platforms plus the ramps generated for segments 3 and 7.
+    assert len(trajectory_document.world_meshes()) == 12 + 2
+
+
+def test_cli_gen_trajectory(tmp_path: Path) -> None:
+    target = tmp_path / "traj_t.vmap"
+    argv = [
+        "gen",
+        "--name",
+        "traj_t",
+        "--seed",
+        "1",
+        "--count",
+        "12",
+        "--ramp-every",
+        "4",
+        "--out",
+        str(target),
+    ]
+    assert main(argv) == 0
+    assert target.is_file()
+    text = target.read_text(encoding="utf-8")
+    validate(text)
+    assert write(parse(text)) == text
+
+    root = next(element for element in parse(text) if element.type == "CMapRootElement")
+    world = root.get("world")
+    assert isinstance(world, Element)
+    children = world.get("children")
+    assert isinstance(children, list)
+    meshes = [child for child in children if isinstance(child, Element) and child.type == "CMapMesh"]
+    assert len(meshes) == 12 + 2
+
+    trajectory = generate(count=12, seed=1, ramp_every=4)
+    assert [segment for segment, _ in trajectory.ramps] == [3, 7]
+    for mesh, platform in zip(meshes[:12], trajectory.platforms):
+        low, high = mesh_world_aabb(mesh)
+        assert low == pytest.approx(platform.aabb.min, abs=1e-9)
+        assert high == pytest.approx(platform.aabb.max, abs=1e-9)
+    for mesh, (_, ramp) in zip(meshes[12:], trajectory.ramps):
+        low, high = mesh_world_aabb(mesh)
+        assert low == pytest.approx(ramp.aabb.min, abs=1e-9)
+        assert high == pytest.approx(ramp.aabb.max, abs=1e-9)

@@ -4,15 +4,38 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import sys
 from pathlib import Path
 
-from bhop_gen.compiler.runner import DEFAULT_CS2_ROOT, compile_map
-from bhop_gen.layouts import linear_map
+from bhop_gen.compiler.runner import DEFAULT_CS2_ROOT, CompileResult, compile_map
+from bhop_gen.geometry.trajectory import TrajectoryParams, generate
+from bhop_gen.kv3.schema import MapDocument
+from bhop_gen.layouts import linear_map, trajectory_map
 
 ADDON: str = "bhop_ai"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 DEFAULT_COUNT: int = 5
+DEFAULT_SEED: int = 0
+DEFAULT_RAMP_EVERY: int = 0
+
+
+def build_document(count: int = DEFAULT_COUNT, seed: int = DEFAULT_SEED, ramp_every: int = DEFAULT_RAMP_EVERY) -> MapDocument:
+    """Pick the layout: the plain linear row only for the default seed and no ramps."""
+    if seed == DEFAULT_SEED and ramp_every == DEFAULT_RAMP_EVERY:
+        return linear_map(count)
+    return trajectory_map(generate(TrajectoryParams(count=count, seed=seed, ramp_every=ramp_every)))
+
+
+def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--count", type=int, default=DEFAULT_COUNT, help="number of platforms")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help="trajectory RNG seed")
+    parser.add_argument(
+        "--ramp-every",
+        type=int,
+        default=DEFAULT_RAMP_EVERY,
+        help="every N-th segment rides a surf ramp (0 = none)",
+    )
 
 
 def default_vmap(cs2_root: Path, name: str) -> Path:
@@ -20,13 +43,27 @@ def default_vmap(cs2_root: Path, name: str) -> Path:
     return Path(cs2_root) / "content" / "csgo_addons" / ADDON / "maps" / f"{name}.vmap"
 
 
+def publish_vpk(vpk: Path, cs2_root: Path, name: str) -> Path:
+    """Copy a compiled VPK into ``<cs2_root>/game/csgo/maps`` and return the destination.
+
+    The addon asset registry does not pick up a freshly compiled addon VPK, so
+    ``map <name>`` only works when the VPK lives in the shared ``csgo/maps``
+    directory and CS2 is launched without ``-addon``.
+    """
+    dest = Path(cs2_root) / "game" / "csgo" / "maps" / f"{name}.vpk"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(vpk, dest)
+    return dest
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bhop_gen", description="CS2 bhop map generator")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    generate = commands.add_parser("gen", help="write a .vmap")
-    generate.add_argument("--name", required=True, help="map name (bhop_test_v1)")
-    generate.add_argument("--out", help="output .vmap path (default: CS2 addon maps dir)")
+    gen_cmd = commands.add_parser("gen", help="write a .vmap")
+    gen_cmd.add_argument("--name", required=True, help="map name (bhop_test_v1)")
+    gen_cmd.add_argument("--out", help="output .vmap path (default: CS2 addon maps dir)")
+    _add_layout_arguments(gen_cmd)
 
     compile_cmd = commands.add_parser("compile", help="compile an existing .vmap")
     compile_cmd.add_argument("--name", required=True, help="map name (bhop_test_v1)")
@@ -34,29 +71,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
     both = commands.add_parser("all", help="write a .vmap and compile it")
     both.add_argument("--name", required=True, help="map name (bhop_test_v1)")
+    both.add_argument("--out", help="output .vmap path (default: CS2 addon maps dir)")
     both.add_argument("--cs2-root", type=Path, default=DEFAULT_CS2_ROOT)
-    both.add_argument("--count", type=int, default=DEFAULT_COUNT, help="number of platforms")
+    _add_layout_arguments(both)
     return parser
 
 
-def _generate(vmap: Path, count: int) -> None:
-    text = linear_map(count).dump()
+def _generate(vmap: Path, count: int, seed: int = DEFAULT_SEED, ramp_every: int = DEFAULT_RAMP_EVERY) -> None:
+    text = build_document(count, seed, ramp_every).dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
     print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
 
 
-def _compile(vmap: Path, cs2_root: Path) -> int:
+def _compile(vmap: Path, cs2_root: Path) -> CompileResult:
     result = compile_map(vmap, cs2_root=cs2_root)
     stats = result.stats
     print(f"compiled: {stats.compiled if stats else 'unknown'}")
     print(f"failed: {stats.failed if stats else 'unknown'}")
     print(f"duration: {result.duration_s:.1f}s")
     print(f"vpk: {result.output_vpk}")
-    if not result.ok:
-        print(f"error: resourcecompiler failed (exit {result.returncode})", file=sys.stderr)
-        return 1
-    return 0
+    return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -79,9 +114,20 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.command in ("gen", "all"):
-            _generate(vmap, getattr(args, "count", DEFAULT_COUNT))
+            _generate(
+                vmap,
+                getattr(args, "count", DEFAULT_COUNT),
+                getattr(args, "seed", DEFAULT_SEED),
+                getattr(args, "ramp_every", DEFAULT_RAMP_EVERY),
+            )
         if args.command in ("compile", "all"):
-            return _compile(vmap, cs2_root)
+            result = _compile(vmap, cs2_root)
+            if not result.ok:
+                print(f"error: resourcecompiler failed (exit {result.returncode})", file=sys.stderr)
+                return 1
+            if args.command == "all":
+                dest = publish_vpk(result.output_vpk, cs2_root, args.name)
+                print(f"published: {dest}")
     except Exception as exc:  # noqa: BLE001 - the CLI boundary turns failures into exit codes
         print(f"error: {exc}", file=sys.stderr)
         return 1

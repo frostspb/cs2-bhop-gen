@@ -83,3 +83,34 @@
 - Exit velocity horizontal along the ridge (`entry * BOOST`), landing ballistic to the next top - no downhill drift.
 - Corrections: `tan(radians(55)) = 1.4281480067421144`; sloped normal `(0, sin(slope), cos(slope))` in the ramp frame.
 - Tests: 37 new in `tests/test_ramps.py`, suite 126 green. Files: `src/bhop_gen/geometry/ramps.py`, `tests/test_ramps.py`, `src/bhop_gen/data/wedge_ref.vmap.txt`.
+
+## 2026-12-15 - Stage 2.4 (wedge schema + trajectory ramps + CLI)
+
+### 2.4a - kv3/schema.py
+- `WEDGE_RESOURCE`, `wedge_text()` (`lru_cache`), `MapDocument.from_template(text=None, wedge=None)`, read-only `wedge_prototype` property: deep copy of the single `CMapMesh` of `data/wedge_ref.vmap.txt`, looked up by wrapping all top-level parsed elements in a synthetic element (the packaged reference keeps the mesh as a top-level element).
+- `MapDocument.ramp(SurfRamp)` = `wedge_mesh` + `_attach`. Ramp materials sit in `meshData["materials"]` and are picked up by `refresh_asset_metadata()` automatically.
+- +5 tests.
+
+### 2.4b-1 - geometry/trajectory.py
+- `TrajectoryParams` gains `ramp_every=0`, `ramp_length=384`, `ramp_base_width=128`, `ramp_slope=50`, `ramp_entry_speed=380`; `Trajectory.ramps: tuple[tuple[int, SurfRamp], ...]`.
+- `validate()`: `ramp_every >= 0`, ramp params > 0, slope within `SLOPE_MIN..SLOPE_MAX`, `ramp_every == 1` rejected (needs a flat segment), `drop[1] <= 0` rejected when ramps are on.
+- Ramp segment i (0-based, `i % ramp_every == ramp_every - 1`): centre = `prev + d*(ray_exit + L/2) + base_dir*(W/2)` (the ridge sits W/2 off the wedge box centre, so the ridge start lands on the predecessor edge), `center.z = prev top - height/2`, side = +1. Ballistics start at the RIDGE level (prev top), not `SurfRamp.exit_point()` (returns the wedge mid-height). Landing platform centre = `landing_point + d * ray_exit` (leading edge at the landing point; user-approved deviation from the spec formula, which put the platform centre at the landing point and made it intersect the wedge). `Segment.gap == 0.0` for ramp segments.
+- Ramps take part in clearance: ramp vs predecessor must not overlap, >= clearance vs earlier platforms/ramps; platform candidates clear all ramps (own landing ramp: non-overlap only). `bounds` unions ramp AABBs; rng stream unchanged. Lazy import of `ramps` inside `generate` (import cycle: `ramps` imports `unit_direction`).
+- +9 tests; `count=12, ramp_every=4` -> ramp segments [3, 7].
+
+### 2.4b-2 - layouts.py + cli.py
+- `trajectory_map(trajectory)`: platforms, ramps, spawn + teleport destination on platform 0, sun/sky at bounds centre, one `trigger_teleport` (XY = bounds + `TELEPORT_MARGIN`, Z from `bounds.min.z - 512` to lowest top - 16; constants `TELEPORT_FLOOR_DROP`, `TELEPORT_TOP_OFFSET`).
+- `cli`: `--seed`, `--count`, `--ramp-every` on `gen` and `all`; `build_document(count, seed, ramp_every)`; defaults (seed 0, ramp_every 0) keep `linear_map` output identical except fresh clone ids. +5 tests. No deterministic CLI-level `TrajectoryError` found for count 2..120 / ramp_every 2..6 / seeds 0..3.
+
+### Compile + verification
+- `python -m bhop_gen all --name bhop_test_v2 --seed 1 --count 12 --ramp-every 4` -> `bhop_test_v2.vmap` 388051 bytes, resourcecompiler 14 compiled / 0 failed, 50 s, `bhop_test_v2.vpk` 4.81 MB. CS2 not launched; in-game verification of ramps pending.
+- In-game verification 2026-12-15 of `bhop_test_v2`: 50-degree wedge, its normals and UVs, the light and the sky all look correct - Stage 2.4 ramps are playable.
+- Suite: 144 passed. Commit `5f46252 docs: update project AGENTS.md agent routing and guardrails`.
+- `world.vwrld not found` crash. Symptom: `CREATE_SERVER_FAILED ... world.vwrld not found` when launching `cs2.exe -addon bhop_ai +map bhop_test_v2`. Cause: the addon asset registry is stale after a fresh `resourcecompiler` run, so the compiled addon VPK (`game\csgo_addons\bhop_ai\maps\bhop_test_v2.vpk`, 17 entries incl. `maps/bhop_test_v2/world.vwrld_c`) is not mounted - the VPK itself is fine. Fix: copy the VPK into `game\csgo\maps\` and launch WITHOUT `-addon`. `scripts/play_map.ps1` now follows this recipe and `cli all` publishes the VPK via `publish_vpk` (`compile`-only runs keep using the script as a safety net).
+- Backlog: clarify `SurfRamp.exit_point()` semantics (mid-height of the far edge vs ridge top) in the spec; `local-helper` did not execute the compile command (wrote a description instead) -> run directly.
+
+## 2026-12-15 - Observations from playtesting (input for Stage 3.1 / 3.5)
+
+- Increase the visible gaps between ordinary platforms (or shrink the base platform relative to the gap): the blocks currently read as a solid staircase instead of separate hops.
+- Increase the offset between the entry platform edge and the ramp's near end so the surf entry feels comfortable.
+- Split materials by role (`base`, `ramp`, `checkpoint`, `finish`) so surf ramps and rest platforms stand out from the plain path.

@@ -16,11 +16,13 @@ from importlib.resources import files
 from typing import Final
 
 from bhop_gen.geometry.mesh import Box, fmt_float, scale_box
-from bhop_gen.kv3 import Element, clone, dump as kv3_dump, parse, walk
+from bhop_gen.geometry.ramps import SurfRamp, wedge_mesh, wedge_prototype
+from bhop_gen.kv3 import Attr, Element, clone, dump as kv3_dump, parse, walk
 
 Vec3 = tuple[float, float, float]
 
 TEMPLATE_RESOURCE: Final = "data/template_ref.vmap.txt"
+WEDGE_RESOURCE: Final = "data/wedge_ref.vmap.txt"
 
 PREFIX_TYPE: Final = "$prefix_element$"
 ROOT_TYPE: Final = "CMapRootElement"
@@ -57,6 +59,12 @@ TRIGGER_TELEPORT_CLASSNAME: Final = "trigger_teleport"
 def template_text() -> str:
     """The packaged reference template as KV3 text."""
     return (files("bhop_gen") / TEMPLATE_RESOURCE).read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def wedge_text() -> str:
+    """The packaged wedge (surf ramp) reference as KV3 text."""
+    return (files("bhop_gen") / WEDGE_RESOURCE).read_text(encoding="utf-8")
 
 
 def format_vec3(values: Vec3) -> str:
@@ -121,6 +129,18 @@ def _split_document(elements: list[Element]) -> tuple[Element, Element]:
     return prefix, root
 
 
+def _wedge_reference(text: str) -> Element:
+    """A standalone copy of the single wedge ``CMapMesh`` in a wedge reference document."""
+    elements = parse(text)
+    # The packaged reference keeps the brush as a top-level element, so wrap the
+    # whole document (prefix element included) instead of only its root element.
+    document = Element("PackagedDocument", [Attr("elements", "element_array", elements)])
+    try:
+        return copy.deepcopy(wedge_prototype(document))
+    except ValueError as error:
+        raise ValueError(f"wedge reference must contain exactly one {MESH_TYPE}: {error}") from None
+
+
 class MapDocument:
     """A ``.vmap`` document assembled from template prototypes."""
 
@@ -131,6 +151,7 @@ class MapDocument:
         world: Element,
         prototypes: dict[str, Element],
         platform_prototype: Element,
+        wedge_prototype: Element,
         asset_references: tuple[str, ...],
         next_node_id: int,
     ) -> None:
@@ -139,15 +160,26 @@ class MapDocument:
         self.world = world
         self._prototypes = prototypes
         self._platform_prototype = platform_prototype
+        self._wedge_prototype = wedge_prototype
         self._template_asset_references = asset_references
         self._next_node_id = next_node_id
 
+    @property
+    def wedge_prototype(self) -> Element:
+        """The stored wedge prototype (never mutated by :meth:`ramp`)."""
+        return self._wedge_prototype
+
     # -- construction --------------------------------------------------------
     @classmethod
-    def from_template(cls, text: str | None = None) -> MapDocument:
-        """Parse ``text`` (default: the packaged template) and collect prototypes."""
+    def from_template(cls, text: str | None = None, wedge: str | None = None) -> MapDocument:
+        """Parse ``text`` (default: the packaged template) and collect prototypes.
+
+        ``wedge`` is the surf-ramp reference document (default: the packaged
+        ``data/wedge_ref.vmap.txt``); it must contain exactly one ``CMapMesh``.
+        """
         prefix, root = _split_document(parse(template_text() if text is None else text))
         world = _element(root, WORLD_KEY, WORLD_TYPE)
+        wedge_prototype_element = _wedge_reference(wedge_text() if wedge is None else wedge)
 
         prototypes: dict[str, Element] = {}
         platform: Element | None = None
@@ -169,6 +201,7 @@ class MapDocument:
             world=world,
             prototypes=prototypes,
             platform_prototype=platform,
+            wedge_prototype=wedge_prototype_element,
             asset_references=tuple(references),
             next_node_id=_max_node_id(root) + 1,
         )
@@ -234,6 +267,14 @@ class MapDocument:
     def platform(self, box: Box) -> Element:
         """World-level brush occupying ``box`` (template platform, rescaled)."""
         return self._attach(scale_box(self._platform_prototype, box))
+
+    def ramp(self, ramp: SurfRamp) -> Element:
+        """World-level wedge brush shaped for ``ramp`` (the prototype stays untouched).
+
+        ``wedge_mesh`` clones the stored prototype, so every call returns an
+        independent mesh with fresh ids.
+        """
+        return self._attach(wedge_mesh(self._wedge_prototype, ramp))
 
     def trigger_teleport(self, box: Box, target: str) -> Element:
         """``trigger_teleport`` owning one brush that fills ``box`` and teleports to ``target``."""

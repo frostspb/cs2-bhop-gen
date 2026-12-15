@@ -7,7 +7,8 @@ from bhop_gen.geometry.trajectory import (
     wrap_angle,
     unit_direction
 )
-from bhop_gen.geometry.aabb import min_clearance
+from bhop_gen.geometry.aabb import min_clearance, overlap
+from bhop_gen.geometry.ramps import SurfRamp, landing_point
 
 def test_same_params_equal_trajectory():
     """1 same params -> equal Trajectory for seeds 0, 1, 42, 2024 (dataclass equality)."""
@@ -178,3 +179,192 @@ def test_seed_consistency():
     traj2 = generate(TrajectoryParams(count=3, seed=7))
     
     assert traj1 == traj2
+
+
+# --- ramp segments (Stage 2.4b) ---------------------------------------------
+
+
+def _half(P: TrajectoryParams) -> tuple[float, float]:
+    return (P.platform_size[0] / 2, P.platform_size[1] / 2)
+
+
+def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
+    """Geometry, landing, non-overlap and bounds invariants of the ramp brief."""
+    half = _half(P)
+    assert len(traj.ramps) == len({index for index, _ in traj.ramps})
+    for segment_index, ramp in traj.ramps:
+        segment = traj.segments[segment_index]
+        assert segment.start == segment_index and segment.end == segment_index + 1
+        prev = traj.platforms[segment_index]
+        nxt = traj.platforms[segment_index + 1]
+        d = unit_direction(prev.heading)  # the leaving heading == this segment's heading
+        exit_dist = ray_exit(half, d)
+
+        # The ridge top starts on the predecessor's edge, z == prev top
+        ridge_start, ridge_end = ramp.vertices()[:2]
+        assert ridge_start[2] == pytest.approx(prev.center[2], abs=1e-9)
+        assert ridge_end[2] == pytest.approx(prev.center[2], abs=1e-9)
+        assert ridge_start[0] == pytest.approx(prev.center[0] + d[0] * exit_dist, abs=1e-9)
+        assert ridge_start[1] == pytest.approx(prev.center[1] + d[1] * exit_dist, abs=1e-9)
+        # the ridge itself spans L along d, so its midpoint is half a ramp further on
+        assert (ridge_start[0] + ridge_end[0]) / 2 == pytest.approx(
+            prev.center[0] + d[0] * (exit_dist + P.ramp_length / 2), abs=1e-9
+        )
+        assert (ridge_start[1] + ridge_end[1]) / 2 == pytest.approx(
+            prev.center[1] + d[1] * (exit_dist + P.ramp_length / 2), abs=1e-9
+        )
+        # ``exit_point`` z is the wedge mid-height (center.z); the ride leaves at the ridge top
+        assert ramp.exit_point()[2] == pytest.approx(prev.center[2] - ramp.height / 2, abs=1e-9)
+
+        # The next platform's leading edge sits at the ballistic landing point
+        assert prev.center[2] - nxt.center[2] == pytest.approx(segment.drop, abs=1e-9)
+        exit_x, exit_y, _ = ramp.exit_point()
+        landed = landing_point(
+            (exit_x, exit_y, prev.center[2]),
+            ramp.exit_velocity(P.ramp_entry_speed),
+            prev.center[2] - segment.drop,
+        )
+        assert nxt.center[0] == pytest.approx(landed[0] + d[0] * exit_dist, abs=1e-9)
+        assert nxt.center[1] == pytest.approx(landed[1] + d[1] * exit_dist, abs=1e-9)
+        assert nxt.center[2] == pytest.approx(landed[2], abs=1e-9)
+        assert segment.gap == 0.0
+
+    # No ramp overlaps any platform; neighbours only need non-overlap, the rest need clearance
+    for segment_index, ramp in traj.ramps:
+        for index, platform in enumerate(traj.platforms):
+            assert not overlap(ramp.aabb, platform.aabb)
+            if index not in (segment_index, segment_index + 1):
+                assert min_clearance(ramp.aabb, [platform.aabb]) >= P.clearance
+
+    # Ramps never overlap each other and keep the clearance between them
+    for i in range(len(traj.ramps)):
+        for j in range(i + 1, len(traj.ramps)):
+            assert not overlap(traj.ramps[i][1].aabb, traj.ramps[j][1].aabb)
+            assert min_clearance(traj.ramps[i][1].aabb, [traj.ramps[j][1].aabb]) >= P.clearance
+
+    # Non-adjacent platforms keep the clearance
+    for i in range(len(traj.platforms)):
+        for j in range(i + 2, len(traj.platforms)):
+            assert min_clearance(traj.platforms[i].aabb, [traj.platforms[j].aabb]) >= P.clearance
+
+    # Bounds cover everything
+    for platform in traj.platforms:
+        assert traj.bounds.contains(platform.aabb)
+    for _, ramp in traj.ramps:
+        assert traj.bounds.contains(ramp.aabb)
+
+
+def test_ramps_disabled():
+    """16 ramp_every=0 -> no ramps at all."""
+    traj = generate(count=6, seed=3)
+    assert traj.params.ramp_every == 0
+    assert traj.ramps == ()
+
+
+def test_ramp_indices_and_params():
+    """17 ramp_every=4 -> segments 3, 7, 11 ride ramps with the segment heading and the params."""
+    P = TrajectoryParams(count=13, seed=1, ramp_every=4)
+    traj = generate(P)
+
+    assert [index for index, _ in traj.ramps] == [3, 7, 11]
+    for segment_index, ramp in traj.ramps:
+        assert isinstance(ramp, SurfRamp)
+        # the platform's heading is the LEAVING segment's heading == this ramp's segment
+        assert ramp.heading == pytest.approx(traj.platforms[segment_index].heading, abs=1e-9)
+        assert ramp.side == 1
+        assert ramp.length == pytest.approx(P.ramp_length, abs=1e-9)
+        assert ramp.base_width == pytest.approx(P.ramp_base_width, abs=1e-9)
+        assert ramp.slope_deg == pytest.approx(P.ramp_slope, abs=1e-9)
+
+
+def test_ramp_geometry_and_landing():
+    """18-19 ridge placement, landing point, gap 0 on ramps / in range on flats."""
+    P = TrajectoryParams(count=13, seed=1, ramp_every=4)
+    traj = generate(P)
+    _assert_ramp_invariants(traj, P)
+
+    ramp_indices = {index for index, _ in traj.ramps}
+    for index, segment in enumerate(traj.segments):
+        if index not in ramp_indices:
+            assert P.gap[0] <= segment.gap <= P.gap[1]
+
+
+def test_ramp_no_overlap():
+    """20-21 every ramp clears platforms/ramps, non-adjacent pairs keep the clearance."""
+    P = TrajectoryParams(count=13, seed=1, ramp_every=4)
+    traj = generate(P)
+    _assert_ramp_invariants(traj, P)
+
+
+def test_ramp_bounds():
+    """22 bounds contains every platform and ramp AABB."""
+    P = TrajectoryParams(count=12, seed=1, ramp_every=4)
+    traj = generate(P)
+
+    expected = traj.platforms[0].aabb
+    for platform in traj.platforms[1:]:
+        expected = expected.union(platform.aabb)
+    for _, ramp in traj.ramps:
+        expected = expected.union(ramp.aabb)
+
+    assert traj.bounds == expected
+    for _, ramp in traj.ramps:
+        assert traj.bounds.contains(ramp.aabb)
+
+
+def test_ramp_validation_errors():
+    """23 invalid ramp params -> ValueError."""
+    with pytest.raises(ValueError):
+        generate(ramp_every=-1)
+    with pytest.raises(ValueError):
+        generate(ramp_every=1)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, ramp_length=0)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, ramp_base_width=0)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, ramp_slope=44)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, ramp_slope=56)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, ramp_entry_speed=0)
+    with pytest.raises(ValueError):
+        generate(ramp_every=2, drop=(0, 0))
+
+    # A positive drop range is fine
+    assert generate(ramp_every=2, drop=(0, 64), count=4).ramps != ()
+
+
+def test_ramp_determinism():
+    """24 same params -> equal Trajectory (ramps included); kwargs form == params form."""
+    P = TrajectoryParams(count=12, ramp_every=4)
+    for seed in (1, 7, 42):
+        assert generate(P, seed=seed) == generate(P, seed=seed)
+        assert generate(P, seed=seed).ramps == tuple(generate(P, seed=seed).ramps)
+
+    kwargs = generate(count=12, seed=5, ramp_every=3, ramp_length=320.0)
+    explicit = generate(TrajectoryParams(count=12, seed=5, ramp_every=3, ramp_length=320.0))
+    assert kwargs == explicit
+
+
+def test_ramp_every_and_seeds():
+    """25 ramp_every 2..5 x seeds 0..9: generation succeeds and the invariants hold."""
+    for ramp_every in (2, 3, 4, 5):
+        for seed in range(10):
+            P = TrajectoryParams(count=8, seed=seed, ramp_every=ramp_every)
+            traj = generate(P)
+            assert traj.ramps, (ramp_every, seed)
+            _assert_ramp_invariants(traj, P)
+
+
+def test_ramp_indices_survive_restarts():
+    """26 ramps are reset on restart: indices strictly increasing and inside segments."""
+    P = TrajectoryParams(count=12, seed=3, ramp_every=2, gap=(8, 8), max_attempts=1)
+    traj = generate(P)
+
+    assert traj.restarts >= 1
+    indices = [index for index, _ in traj.ramps]
+    assert indices == sorted(indices)
+    assert len(indices) == len(set(indices))
+    expected = [i for i in range(len(traj.segments)) if i % P.ramp_every == P.ramp_every - 1]
+    assert indices == expected
