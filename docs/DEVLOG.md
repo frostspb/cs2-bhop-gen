@@ -63,3 +63,23 @@
 ### 2026-12-15 — In-game verification
 - Launched by copying `game\csgo_addons\bhop_ai\maps\bhop_test_v1.vpk` to `game\csgo\maps\` and running `map bhop_test_v1`: geometry, sky, lighting and the fell-off teleport work; no lighting bake step needed for the MVP.
 - Launch recipe: `cs2.exe -insecure -console +map <name>`. Backlog: launch helper (PLAN 1.5), 6-8 multiplayer spawns ~80 u apart (PLAN 3.2).
+
+## 2026-12-15 - Stage 2.3 (wedge reference + ramps.py)
+
+### 2.3a - reference scan
+- 17 of 23 `.vmap` under the CS2 root converted to text (`refs\wedge_scan\`); 4 big maps (50-280 MB) not scanned.
+- No closed 6-vertex wedge anywhere; `smartprop_zoo.vmap`'s 29 six-vertex meshes are open L-surfaces (2 faces, 7 edges, no slope face) -> 2.3b.
+
+### 2.3b - user-drawn wedge
+- Hammer serialises it as a top-level `CMapMesh` referenced by `"element" "<guid>"` from `CMapWorld.children` and `CMapWorldNode.nodes`; the kv3 parser supports neither element references nor blank lines between top-level elements, so `data/wedge_ref.vmap.txt` = dump with CRLF->LF minus those 3 lines (parser = backlog).
+- `$prefix_element$` id is re-issued on every Hammer save -> mask it in round-trip checks.
+- Frame: ridge along local X, base towards +Y, up +Z; V6 / H18 / E9 / F5. The first save was open at the slope (4 boundary half-edges with zero normal/tangent/uv rows), fixed in Hammer with "Fill Hole".
+- Half-edge layout: row of h = `edgeVertexDataIndices[h]`, vertex = `edgeVertexIndices[h]`, face loops via `edgeNextIndices` from `faceEdgeIndices`. Notes: `refs/wedge_ref_schema.md` (gitignored).
+
+### geometry/ramps.py
+- `SurfRamp` + `flight_time` / `landing_point`; `wedge_mesh` = clone prototype, `M = Q * S * P` with `P` rows (0,1,0),(-1,0,0),(0,0,1) -> canonical frame (base +X, ridge +Y).
+- `Q = [base_dir | ridge_axis | Z]`, `ridge_axis = -side * ridge_dir` so `det(Q) = +1` keeps face winding consistent with the normals (the wedge is symmetric along its ridge).
+- Normals `M^-T = Q * S^-1 * P`; tangents mapped as directions (no `c0`); texcoords rebuilt per half-edge face loop at 1/64 per world unit.
+- Exit velocity horizontal along the ridge (`entry * BOOST`), landing ballistic to the next top - no downhill drift.
+- Corrections: `tan(radians(55)) = 1.4281480067421144`; sloped normal `(0, sin(slope), cos(slope))` in the ramp frame.
+- Tests: 37 new in `tests/test_ramps.py`, suite 126 green. Files: `src/bhop_gen/geometry/ramps.py`, `tests/test_ramps.py`, `src/bhop_gen/data/wedge_ref.vmap.txt`.

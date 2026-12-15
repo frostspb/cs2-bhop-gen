@@ -159,6 +159,7 @@ Never invent a mesh structure: 2.3 needs the wedge reference below before `wedge
   `refs/wedge_ref_schema.md` (V/H/E/F counts, all index arrays, per-face normals/tangents/U-V axes,
   texcoord density, materials, flags). The digest is packaged as `src/bhop_gen/data/wedge_ref.vmap.txt`
   (LF-normalised) and loaded by `MapDocument` as `wedge_prototype` (2.4a).
+- Outcome (2026-12-15): no closed wedge in CS2 content -> user-drawn wedge (ridge along X, base towards +Y, hence P below); packaged data/wedge_ref.vmap.txt = dump with CRLF->LF minus the two `"element" "<guid>"` references and one blank line between top-level elements (kv3 parser limitation, backlog).
 
 ### API
 ```python
@@ -194,14 +195,15 @@ def flight_time(origin: Vec3, velocity: Vec3, target_z: float, gravity: float = 
 def landing_point(origin, velocity, target_z, gravity=GRAVITY) -> Vec3   # origin + velocity * t, z = target_z
 
 def wedge_mesh(prototype: Element, ramp: SurfRamp) -> Element
-    # prototype = canonical wedge brush (ridge along local Y, base towards +X, up +Z). clone it and apply the
-    # linear map M = Q * S with S = diag(W / W0, L / L0, H / H0) (prototype local AABB sizes L0, W0, H0) and
-    # Q = [base_dir | ridge_dir | Z] (columns). Topology and index arrays stay untouched.
-    # positions: p' = M (p - c0) + center, c0 = prototype local AABB centre
+    # prototype = wedge brush in the reference frame (ridge along local X, base towards +Y, up +Z; data/wedge_ref.vmap.txt). clone it and apply the
+    # linear map M = Q * S * P. P = PROTOTYPE_ROTATION, rows (0,1,0),(-1,0,0),(0,0,1): P(x, y, z) = (y, -x, z), prototype -> canonical (base -> +X, ridge -> +Y), det = +1. S = diag(W / W0, L / L0, H / H0) with W0, L0, H0 = extents of P(p - c0) along X, Y, Z and
+    # Q = [base_dir | ridge_axis | Z] (columns), ridge_axis = -side * ridge_dir (det(Q) = +1 keeps face winding consistent with the normals; the wedge is symmetric along its ridge). Topology and index arrays stay untouched.
+    # positions (LOCAL to the mesh origin): p' = M (p - c0), c0 = prototype position AABB centre
     # normals:   n' = normalize(M^-T n)                         (per face-vertex row)
     # tangents:  t' = normalize(M t - (M t . n') n'), w unchanged
-    # texcoords: group rows by the original normal string; per face keep the first row's uv as anchor, then
-    #            uv = uv_anchor + ((p' - p'_anchor) . T', (p' - p'_anchor) . B') / 64,  B' = cross(n', T') * w
+    # texcoords: group rows by face loops (faceEdgeIndices -> edgeNextIndices; row of half-edge h = edgeVertexDataIndices[h];
+    #            vertex of h = edgeVertexIndices[h]; position row = vertexDataIndices[vertex]). Per face the first loop row is the anchor and keeps its uv;
+    #            uv_row = uv_anchor + ((p'_row - p'_anchor) . T', (p'_row - p'_anchor) . B') / 64 with T', n', w of the anchor row, B' = cross(n', T') * w
     #            -> 1/64 per world unit on every face, including the sloped one
     # set origin to ramp.center; return the mesh
 ```
@@ -217,13 +219,16 @@ def wedge_mesh(prototype: Element, ramp: SurfRamp) -> Element
    target -800 -> x == `500 * sqrt(2)`.
 7. `landing_point` above the origin with zero vertical speed -> ValueError.
 8. `wedge_mesh` (prototype from the packaged reference): `mesh_world_aabb(mesh) == ramp.aabb` for headings 0, 90 and 30.
-9. Normals: the sloped face normal makes `90 - slope` degrees with (0, 0, 1) (approx 0.5 deg); all normals unit length;
+9. Normals: the sloped face normal is `(0, sin(slope), cos(slope))` in the ramp frame: `slope` degrees with (0, 0, 1) and `90 - slope` degrees with the horizontal plane (exact to 1e-9 deg); all normals unit length;
    every tangent has |t| == 1, is perpendicular to its normal, w in {-1, 1}.
 10. UV density: for every face, `|uv delta| == |position delta| / 64` between adjacent corners (approx 1e-6).
 11. Determinism: two calls -> identical position / normal / texcoord streams.
 12. The mesh round-trips through `kv3.write` / `kv3.parse` the way `tests/test_kv3_roundtrip.py` does.
 13. `heading` rotates normals: heading 0 vs 90 -> the sloped normal rotated 90 deg around Z.
 14. `clearance(ramp.aabb, platform aabb) >= 64` for a ramp whose `aabb` is 64 units away from a platform.
+15. Prototype frame: after `P` the two top (max-z) prototype vertices sit at `x == -W0 / 2`, `y == +-L0 / 2`, `z == H0 / 2`; the slope normal in canonical coordinates is `(0.7071067811865476, 0, 0.7071067811865476)`.
+16. Winding stays consistent: `sign((p1 - p0) x (p2 - p0) . n_face)` is the same for all faces in the prototype and in the output for headings 0, 90, 30 and both sides.
+17. Prototype translation invariance: shifting all prototype positions by a constant leaves the position / normal / tangent / texcoord streams and the world AABB unchanged.
 
 ## 2.4 Integration (one module per task; finalise after the 2.3b digest)
 - 2.4a `kv3/schema.py`: package `data/wedge_ref.vmap.txt`; `MapDocument.wedge_prototype`; `MapDocument.ramp(mesh)`
