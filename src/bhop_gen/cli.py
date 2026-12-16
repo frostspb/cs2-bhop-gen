@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import sys
@@ -10,10 +11,12 @@ from dataclasses import replace
 from pathlib import Path
 
 from bhop_gen.compiler.runner import DEFAULT_CS2_ROOT, CompileResult, compile_map
+from bhop_gen.geometry.reachability import check_trajectory
 from bhop_gen.geometry.trajectory import (
     DEFAULT_WAVE_LEN,
     PRESETS,
     Difficulty,
+    Trajectory,
     TrajectoryParams,
     generate,
 )
@@ -27,6 +30,7 @@ DEFAULT_SEED: int = 0
 DEFAULT_RAMP_EVERY: int | None = None
 DEFAULT_PRESET: str = "medium"
 WAVE_MODES: tuple[str, ...] = ("off", "push", "ramp")
+SECRET_MODES: tuple[str, ...] = ("on", "off")
 
 
 def resolve_ramp_every(ramp_every: int | None, preset: str = DEFAULT_PRESET) -> int:
@@ -36,25 +40,26 @@ def resolve_ramp_every(ramp_every: int | None, preset: str = DEFAULT_PRESET) -> 
     return int(PRESETS[Difficulty(preset)]["ramp_every"])
 
 
-def build_document(
+def build_trajectory(
     count: int = DEFAULT_COUNT,
     seed: int = DEFAULT_SEED,
     ramp_every: int | None = DEFAULT_RAMP_EVERY,
     preset: str = DEFAULT_PRESET,
     waves: str | None = None,
     ascent_height: int | float | None = None,
-) -> MapDocument:
-    """Pick the layout: the plain linear row only for the default seed without ramps.
+    secrets: str | None = None,
+) -> Trajectory | None:
+    """Trajectory for the layout arguments, or ``None`` for the plain linear row.
 
-    ``ramp_every=None`` takes the density from ``preset``, so the default call
-    ``build_document(count, seed)`` yields the Medium preset with ramps and
-    waves, while ``build_document(count, seed, 0)`` keeps the rampless map.
-    ``waves`` overrides the preset wave mode: ``"off"`` disables tiers
-    (``wave_len=None``), ``"push"``/``"ramp"`` enables them with that ascent.
+    ``ramp_every=None`` takes the density from ``preset``; ``waves`` overrides
+    the preset wave mode (``"off"`` -> ``wave_len=None``, ``"push"``/``"ramp"``
+    enables tiers with that ascent) and ``secrets="off"`` disables the hidden
+    side platforms.  The plain linear row has no trajectory, so it is reported
+    as ``None`` and the reachability validator is skipped for it.
     """
     every = resolve_ramp_every(ramp_every, preset)
     if seed == DEFAULT_SEED and every == 0:
-        return linear_map(count)
+        return None
     params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=every)
     if waves is not None:
         if waves not in WAVE_MODES:
@@ -65,8 +70,39 @@ def build_document(
             params = replace(params, wave_len=DEFAULT_WAVE_LEN, ascent=waves)
     if ascent_height is not None:
         params = replace(params, ascent_height=float(ascent_height))
+    if secrets is not None:
+        if secrets not in SECRET_MODES:
+            raise ValueError(f"secrets must be one of {SECRET_MODES}, got {secrets!r}")
+        if secrets == "off":
+            params = replace(params, secrets_count=0)
     params.validate()
-    return trajectory_map(generate(params))
+    return generate(params)
+
+
+def build_document(
+    count: int = DEFAULT_COUNT,
+    seed: int = DEFAULT_SEED,
+    ramp_every: int | None = DEFAULT_RAMP_EVERY,
+    preset: str = DEFAULT_PRESET,
+    waves: str | None = None,
+    ascent_height: int | float | None = None,
+    secrets: str | None = None,
+) -> MapDocument:
+    """Pick the layout: the plain linear row only for the default seed without ramps.
+
+    ``ramp_every=None`` takes the density from ``preset``, so the default call
+    ``build_document(count, seed)`` yields the Medium preset with ramps and
+    waves, while ``build_document(count, seed, 0)`` keeps the rampless map.
+    ``waves`` overrides the preset wave mode: ``"off"`` disables tiers
+    (``wave_len=None``), ``"push"``/``"ramp"`` enables them with that ascent.
+    ``secrets="off"`` disables the hidden side platforms (``secrets_count=0``).
+    """
+    trajectory = build_trajectory(
+        count, seed, ramp_every, preset, waves, ascent_height, secrets
+    )
+    if trajectory is None:
+        return linear_map(count)
+    return trajectory_map(trajectory)
 
 
 def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
@@ -95,6 +131,17 @@ def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=None,
         help="push ascent rise in units (default: preset value)",
+    )
+    parser.add_argument(
+        "--secrets",
+        choices=SECRET_MODES,
+        default=None,
+        help="hidden side platforms: on (default) or off",
+    )
+    parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        help="skip the reachability validator (also BHOP_SKIP_REACHABILITY=1)",
     )
 
 
@@ -145,13 +192,37 @@ def _generate(
     preset: str = DEFAULT_PRESET,
     waves: str | None = None,
     ascent_height: int | float | None = None,
+    secrets: str | None = None,
+    validate: bool = True,
 ) -> None:
-    text = build_document(
-        count, seed, ramp_every, preset, waves=waves, ascent_height=ascent_height
-    ).dump()
+    """Write ``vmap``; a blocking reachability violation aborts before any write."""
+    trajectory = build_trajectory(
+        count, seed, ramp_every, preset, waves, ascent_height, secrets
+    )
+    if trajectory is not None and validate:
+        report = check_trajectory(trajectory, preset=preset)
+        for line in report.lines():
+            print(line)
+        if not report.ok:
+            raise ValueError(
+                f"reachability: {len(report.violations)} violation(s), no .vmap written"
+            )
+    document = linear_map(count) if trajectory is None else trajectory_map(trajectory)
+    text = document.dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
     print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
+
+
+def _validation_enabled(args: argparse.Namespace) -> bool:
+    """Reachability validation is on by default; ``--no-validate`` or the env var disables it."""
+    if getattr(args, "no_validate", False):
+        return False
+    return os.environ.get("BHOP_SKIP_REACHABILITY", "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+    )
 
 
 def _compile(vmap: Path, cs2_root: Path) -> CompileResult:
@@ -192,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
                 getattr(args, "preset", DEFAULT_PRESET),
                 getattr(args, "waves", None),
                 getattr(args, "ascent_height", None),
+                getattr(args, "secrets", None),
+                validate=_validation_enabled(args),
             )
         if args.command in ("compile", "all"):
             result = _compile(vmap, cs2_root)

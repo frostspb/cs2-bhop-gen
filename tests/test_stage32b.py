@@ -28,15 +28,17 @@ from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, format_vec3
 from bhop_gen.layouts import (
     DESTINATION_HEIGHT,
-    PUSH_HEIGHT_MARGIN,
+    PUSH_REACH_MARGIN,
     PUSHDIR_UP,
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
     TELEPORT_TOP_OFFSET,
+    architecture_boxes,
     push_trigger_spec,
     spawn_points,
     teleport_volumes,
     trajectory_map,
+    zone_boxes,
 )
 
 SPAWN_HEIGHT_LAYOUT = 0.4147644043
@@ -137,16 +139,15 @@ def test_push_speed_formula_and_geometry() -> None:
         receiver = traj.platforms[segment.end]
         height = receiver.center[2] - entry.center[2]
         assert height == pytest.approx(params.ascent_height)
-        rise = height + PUSH_HEIGHT_MARGIN
-        vertical_speed = sqrt(2.0 * GRAVITY * rise)
+        required = sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN)
         if height == 512.0:
-            assert vertical_speed == pytest.approx(960.0)
-        expected_speed = min(2048, max(1, int(ceil(vertical_speed - 1e-9))))
+            assert required == pytest.approx(970.6, abs=0.1)
+        expected_speed = min(2048, max(1, int(ceil(required - 1e-9))))
         assert spec.direction == PUSHDIR_UP
         assert spec.direction == (90.0, 0.0, 0.0)
         assert spec.speed == expected_speed
         if height == 512.0:
-            assert (spec.direction, spec.speed) == (PUSHDIR_UP, 960)
+            assert (spec.direction, spec.speed) == (PUSHDIR_UP, 971)
         # The receiving platform is centred directly above the entry/shaft.
         shaft = ascent.shaft_aabb
         assert receiver.center[0] == pytest.approx(entry.center[0])
@@ -197,7 +198,8 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                                     sqrt(
                                         2.0
                                         * GRAVITY
-                                        * (params.ascent_height + PUSH_HEIGHT_MARGIN)
+                                        * params.ascent_height
+                                        * PUSH_REACH_MARGIN
                                     )
                                     - 1e-9
                                 )
@@ -206,7 +208,7 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                     )
                     assert spec.direction == PUSHDIR_UP
                     if params.ascent_height == 512.0:
-                        assert spec == type(spec)(PUSHDIR_UP, 960)
+                        assert spec == type(spec)(PUSHDIR_UP, 971)
                     else:
                         assert spec.speed == expected_speed
 
@@ -235,7 +237,7 @@ def test_push_speed_formula_other_heights(
                     1,
                     int(
                         ceil(
-                            sqrt(2.0 * GRAVITY * (height + PUSH_HEIGHT_MARGIN)) - 1e-9
+                            sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN) - 1e-9
                         )
                     ),
                 ),
@@ -243,7 +245,7 @@ def test_push_speed_formula_other_heights(
             assert spec.direction == PUSHDIR_UP
             assert spec.speed == expected
             if height == 512.0:
-                assert spec.speed == 960
+                assert spec.speed == 971
 
 
 def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> None:
@@ -402,7 +404,10 @@ def test_spawns_count_spacing_facing_and_on_platform(tmp_path: Path) -> None:
 def _assert_map_invariants(traj, document: MapDocument) -> None:
     """Check every Stage 3.2b invariant on a built document."""
     platforms = traj.platforms
-    assert len(document.world_meshes()) == len(platforms) + len(traj.ramps)
+    expected_meshes = (
+        len(platforms) + len(traj.ramps) + len(architecture_boxes(traj)) + len(zone_boxes(traj))
+    )
+    assert len(document.world_meshes()) == expected_meshes
     solids = [platform.aabb for platform in platforms] + [ramp.aabb for _, ramp in traj.ramps]
 
     push_entities = document.entities("trigger_push")
@@ -423,7 +428,7 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     triggers = document.entities("trigger_teleport")
     destinations = document.entities("info_teleport_destination")
     expected_volumes = teleport_volumes(traj)
-    assert len(triggers) == len(expected_volumes) == len(destinations)
+    assert len(triggers) >= len(expected_volumes)
     dest_names = []
     destination_origins: dict[str, tuple[float, float, float]] = {}
     for destination in destinations:
@@ -434,6 +439,15 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
         assert isinstance(raw, str)
         destination_origins[name] = _vec3(raw)
     assert len(dest_names) == len(set(dest_names))
+    # Every trigger_teleport target resolves to exactly one destination and no
+    # target is reused (finish/secret teleports included).
+    targets = []
+    for trigger in triggers:
+        target = _properties(trigger).get("target")
+        assert isinstance(target, str) and target.startswith("bh_")
+        targets.append(target)
+    assert set(targets) == set(dest_names)
+    assert len(targets) == len(set(targets))
 
     volume_boxes: list[Aabb] = []
     for trigger, volume in zip(triggers, expected_volumes):

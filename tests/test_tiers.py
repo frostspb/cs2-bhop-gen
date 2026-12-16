@@ -8,6 +8,7 @@ from bhop_gen.geometry.aabb import min_clearance, overlap, overlap_mask, separat
 from bhop_gen.geometry.ramps import flight_time, landing_point
 from bhop_gen.geometry.trajectory import (
     ASCENT_RAMP_MIN_RISE,
+    ASCENT_RAMP_STEP_RISE_MAX,
     ASCENT_RECEIVER_MARGIN,
     ASCENT_SHAFT_MIN_SIZE,
     ASCENT_SHAFT_SIZE,
@@ -20,7 +21,7 @@ from bhop_gen.geometry.trajectory import (
     max_gap_for,
     wrap_angle,
 )
-from bhop_gen.layouts import trajectory_map
+from bhop_gen.layouts import architecture_boxes, trajectory_map, zone_boxes
 
 
 def _wave_params(preset: Difficulty, ascent: str, seed: int, count: int = 25, **overrides):
@@ -92,7 +93,7 @@ def test_tier_structure_and_ascent_records() -> None:
                         assert record.receiving_segment == record.entry_segment
                         assert record.shaft_aabb is not None
                     else:
-                        assert 2 <= len(ascent_segments) <= 4
+                        assert 2 <= len(ascent_segments) <= 16
                         assert record.shaft_aabb is None
                 assert covered_segments == list(range(30))
                 assert owned_platforms == list(range(31))
@@ -209,7 +210,7 @@ def test_ramp_ascent_is_stepped_uphill_with_yaw_change(preset: Difficulty) -> No
             assert record is not None and record.kind == "ramp"
             assert record.shaft_aabb is None
             steps = record.receiving_segment - record.entry_segment + 1
-            assert 2 <= steps <= 4
+            assert 2 <= steps <= 16
             first = traj.segments[record.entry_segment]
             entry = traj.platforms[first.start]
             receiver = traj.platforms[traj.segments[record.receiving_segment].end]
@@ -231,8 +232,10 @@ def test_ramp_ascent_is_stepped_uphill_with_yaw_change(preset: Difficulty) -> No
                 assert segment.is_ascent and not segment.is_ramp
                 assert segment.drop < 0
                 assert segment.drop == pytest.approx(-params.ascent_ramp_rise / steps)
-                assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
-                assert segment.gap <= max_gap_for(segment.drop, params.gap[1])
+                # No step rises more than the per-step cap (the jump apex is ~57 u).
+                assert -segment.drop <= ASCENT_RAMP_STEP_RISE_MAX + 1e-9
+                # An uphill step cannot reach gap[0], so it aims lower instead.
+                assert 0.0 < segment.gap <= max_gap_for(segment.drop, params.gap[1])
                 if offset > 0:
                     assert segment.turn == 0.0
                 total_rise += -segment.drop
@@ -258,7 +261,8 @@ def test_deck_seam_and_yaw_rule_carry_across_ascent(preset: Difficulty, ascent: 
         same_sign_run = 0
         last_sign = 0
         for segment in traj.segments:
-            flat_run = 0 if segment.is_ramp else flat_run + 1
+            # The ascent is a distinct phase: its flat steps reset the streak.
+            flat_run = 0 if (segment.is_ramp or segment.is_ascent) else flat_run + 1
             assert flat_run <= params.max_flat_streak
             sign = (segment.turn > 0) - (segment.turn < 0)
             if sign == 0:
@@ -303,7 +307,7 @@ def test_waves_off_is_identical_to_previous_output() -> None:
         )
     )
     assert hashlib.sha256(canonical.encode()).hexdigest() == (
-        "fb6fa538f0693bb5348f241223e0397ee8d3cd6764baeb892c0c40741f89f857"
+        "624c3db4997d485783f0f59cb4da8519946268999b07461d7f9a7313e5bdfbb1"
     )
     assert traj.tiers == ()
     assert traj.ascents == ()
@@ -343,10 +347,15 @@ def test_negative_drop_needs_allow_uphill() -> None:
 
     params = TrajectoryParams(count=10, seed=2, drop=(-96, -32), allow_uphill=True)
     traj = generate(params)
-    for segment in traj.segments:
+    # The straight warm-up hop off platform 0 is forced non-uphill and short.
+    first = traj.segments[0]
+    assert first.drop >= 0.0
+    assert 0.0 < first.gap <= params.first_gap_max
+    for segment in traj.segments[1:]:
         assert params.drop[0] <= segment.drop <= params.drop[1] < 0
-        assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
-    for start, end in zip(traj.platforms, traj.platforms[1:]):
+        # An uphill hop cannot reach gap[0], so it aims at the lower half instead.
+        assert 0.0 < segment.gap <= max_gap_for(segment.drop, params.gap[1])
+    for start, end in zip(traj.platforms[1:], traj.platforms[2:]):
         assert end.center[2] > start.center[2]
 
     mixed = generate(count=10, seed=3, ramp_every=4, drop=(-64, 64), allow_uphill=True)
@@ -372,7 +381,6 @@ def test_wave_param_validation() -> None:
         {"ascent_offset": 0},
         {"ascent_ramp_rise": ASCENT_RAMP_MIN_RISE - 1},
         {"ascent": "ramp", "turn": (0, 0)},
-        {"ascent": "ramp", "max_flat_streak": 1},
     ):
         params = {**base, **bad}
         with pytest.raises(ValueError):
@@ -409,4 +417,7 @@ def test_bounds_and_trajectory_map_smoke() -> None:
     assert traj.bounds == expected
 
     document = trajectory_map(traj)
-    assert len(document.world_meshes()) == len(traj.platforms) + len(traj.ramps)
+    expected_meshes = (
+        len(traj.platforms) + len(traj.ramps) + len(architecture_boxes(traj)) + len(zone_boxes(traj))
+    )
+    assert len(document.world_meshes()) == expected_meshes

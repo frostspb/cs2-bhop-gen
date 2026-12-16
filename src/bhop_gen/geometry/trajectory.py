@@ -11,8 +11,10 @@ the player back to the next tier height with an :class:`Ascent`.
   the shaft footprint keeps ``ASCENT_RECEIVER_MARGIN`` on every side.  The
   shaft AABB (entry top to receiver bottom) is reported in :class:`Ascent` so
   Stage 3.2b can fill it with a ``trigger_push`` without recomputing it.
-* ``ascent="ramp"`` is a *stepped* uphill ramp: 2-4 ordinary platforms climbed
-  with negative-drop hops; the first step makes a real yaw turn.
+* ``ascent="ramp"`` is a *stepped* uphill ramp: ordinary platforms climbed with
+  negative-drop hops whose per-step rise stays under
+  ``ASCENT_RAMP_STEP_RISE_MAX`` (so the validator's ballistic rule holds); the
+  first step makes a real yaw turn.
 
 Why a wedge surf ramp cannot be used uphill: ``SurfRamp.exit_velocity`` always
 returns a horizontal velocity (``vz == 0``) and ``ramps.flight_time`` solves
@@ -36,11 +38,19 @@ from math import ceil, cos, radians, sin, tan
 from typing import TYPE_CHECKING, Tuple
 
 from .aabb import Aabb, Vec2, Vec3, min_clearance, overlap, overlap_mask, separation
+from .ballistics import (
+    FIRST_HOP_V_ENTRY,
+    RAMP_LANDING_MARGIN,
+    REACH_MARGIN,
+    V_ENTRY,
+    reach_limit,
+)
 import math
 import random
 
 if TYPE_CHECKING:  # ramps imports this module, so the runtime import is local
     from .ramps import SurfRamp
+    from .secrets import Secret
 
 
 def wrap_angle(degrees: float) -> float:
@@ -86,6 +96,21 @@ GAP_REFERENCE_DROP: float = 96.0
 DECK_MIN: int = 6
 DECK_MAX: int = 8
 
+#: The first hop off the start platform is a short straight warm-up: a zero
+#: turn, a non-climbing drop and at most ``first_gap_max`` units of gap.  The
+#: regular gap rule still caps it: the recorded gap is
+#: ``min(first_gap_max, max_gap_for(drop, gap[1]))``.
+DEFAULT_FIRST_GAP_MAX: float = 96.0
+
+#: Surf-ramp neighbour edge clearance (Stage 3.3): the vertical/edge air the
+#: rider needs between the wedge and either neighbouring slab so the ramp never
+#: gets pinched under a slab overhang.  The landing slab is an axis-aligned
+#: square much wider than the hop, so its near *corner* is what must clear the
+#: wedge; 96 u is geometrically unreachable with the preset drop ranges (see
+#: :func:`_ramp_landing_threshold`), 48 u is the largest round value that keeps
+#: the required drop inside ``drop[1]`` for every preset.
+RAMP_EDGE_CLEARANCE: float = 48.0
+
 #: Tier-wave defaults (Stage 3.2a). ``wave_len`` defaults to off (``None``) so
 #: existing callers keep the single descending chain; pass ``DEFAULT_WAVE_LEN``
 #: (or any range inside 3..5) to enable waves.
@@ -98,7 +123,14 @@ DEFAULT_ASCENT_HEIGHT: float = 512.0
 DEFAULT_ASCENT_OFFSET: float = 128.0  # kept for parameter compatibility; vertical push ignores it
 DEFAULT_ASCENT_RAMP_RISE: float = 384.0
 ASCENT_RAMP_MIN_RISE: float = 256.0
-ASCENT_RAMP_STEPS: Tuple[int, int] = (2, 4)
+
+#: Maximum rise of one stepped-ramp ascent hop.  A step must stay well under
+#: the ~57 u jump apex so the validator's ballistic rule holds, so the number of
+#: steps is ``ceil(ascent_ramp_rise / ASCENT_RAMP_STEP_RISE_MAX)`` capped at
+#: ``ASCENT_RAMP_STEPS_MAX`` (a rise above ``ASCENT_RAMP_STEPS_MAX *
+#: ASCENT_RAMP_STEP_RISE_MAX`` would exceed the per-step rise).
+ASCENT_RAMP_STEP_RISE_MAX: float = 48.0
+ASCENT_RAMP_STEPS_MAX: int = 16
 
 #: Vertical push shaft (Stage 3.2a fix).  The shaft is centred over the entry
 #: platform, the receiver is centred directly above it, and the receiver XY
@@ -113,6 +145,11 @@ CLEARANCE_Z_EPS: float = 1e-6
 #: landing is enlarged to at least this size, never shrunk: the final size is
 #: the per-axis max of the base/landing size and this pair.
 CHECKPOINT_SIZE: Tuple[float, float] = (256.0, 256.0)
+
+#: Finish platform minimum XY footprint (Stage 3.3).  The last platform of the
+#: chain is enlarged to at least this size so the centred finish
+#: ``trigger_teleport`` volume fits with a margin, exactly like a checkpoint.
+FINISH_SIZE: Tuple[float, float] = (256.0, 256.0)
 
 #: Multiplayer spawn grid on platform 0: points are ``SPAWN_SPACING`` apart in
 #: rows of at most ``SPAWN_COLUMNS``; the platform keeps ``SPAWN_MARGIN`` on
@@ -178,12 +215,18 @@ def _landing_size(
     checkpoints: Tuple[int, ...],
     base_size: Vec3 | None = None,
 ) -> Vec3:
-    """Platform size for ``platform_index``, applying the checkpoint floor."""
+    """Platform size for ``platform_index``, applying the checkpoint/finish floor."""
     size = params.platform_size if base_size is None else base_size
     if params.checkpoint_every is not None and platform_index in checkpoints:
-        return (
+        size = (
             max(size[0], CHECKPOINT_SIZE[0]),
             max(size[1], CHECKPOINT_SIZE[1]),
+            size[2],
+        )
+    if params.finish and platform_index == params.count - 1:
+        size = (
+            max(size[0], FINISH_SIZE[0]),
+            max(size[1], FINISH_SIZE[1]),
             size[2],
         )
     return size
@@ -208,7 +251,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "turn": (-30.0, 30.0),
         "ramp_every": 5,
         "max_flat_streak": 4,
-        "ramp_length": 384.0,
+        "ramp_length": 512.0,
         "ramp_base_width": 128.0,
         "ramp_slope": 50.0,
         "ramp_entry_speed": 380.0,
@@ -218,6 +261,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
+        "v_entry": 270.0,
     },
     Difficulty.MEDIUM: {
         "gap": (208.0, 336.0),
@@ -225,7 +269,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "turn": (-45.0, 45.0),
         "ramp_every": 4,
         "max_flat_streak": 3,
-        "ramp_length": 384.0,
+        "ramp_length": 512.0,
         "ramp_base_width": 128.0,
         "ramp_slope": 50.0,
         "ramp_entry_speed": 380.0,
@@ -235,6 +279,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
+        "v_entry": 310.0,
     },
     Difficulty.HARD: {
         "gap": (256.0, 416.0),
@@ -242,7 +287,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "turn": (-60.0, 60.0),
         "ramp_every": 3,
         "max_flat_streak": 3,
-        "ramp_length": 384.0,
+        "ramp_length": 512.0,
         "ramp_base_width": 128.0,
         "ramp_slope": 52.0,
         "ramp_entry_speed": 400.0,
@@ -252,6 +297,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
+        "v_entry": 350.0,
     },
 }
 
@@ -278,6 +324,51 @@ def max_gap_for(
         raise ValueError("reference_drop must be > 0")
     ratio = max(-1.0, min(1.0, delta_z / reference_drop))
     return base_max_gap * (1.0 + margin * ratio)
+
+
+def _ramp_landing_threshold(params: TrajectoryParams) -> float:
+    """Worst-case ballistic landing distance past the wedge far end.
+
+    The landing slab is an axis-aligned rectangle of half size
+    ``platform_size * landing_scale / 2`` and the validator needs the ballistic
+    landing point at least ``RAMP_LANDING_MARGIN`` inside it while its nearest
+    corner stays ``RAMP_EDGE_CLEARANCE`` past the wedge far end.  For a travel
+    direction ``(cos t, sin t)`` the platform centre sits
+    ``s = RAMP_EDGE_CLEARANCE - (landing - wedge_end) + support`` past the
+    landing point (``support`` is the slab's XY half extent along ``t``) and the
+    margin is ``h - |dir| * s``, so the landing point must be at least
+    ``RAMP_EDGE_CLEARANCE + support - s_max`` past the wedge end with
+    ``s_max = min((hx - margin) / |dx|, (hy - margin) / |dy|)``.  This returns
+    the maximum of that bound over ``t`` (about 25 degrees).
+    """
+    hx = params.platform_size[0] * params.landing_scale / 2.0
+    hy = params.platform_size[1] * params.landing_scale / 2.0
+    best = 0.0
+    for step in range(0, 46):
+        t = radians(step)
+        dx, dy = abs(cos(t)), abs(sin(t))
+        support = dx * hx + dy * hy
+        s_max = min(
+            (hx - RAMP_LANDING_MARGIN) / dx if dx > 1e-9 else float("inf"),
+            (hy - RAMP_LANDING_MARGIN) / dy if dy > 1e-9 else float("inf"),
+        )
+        best = max(best, RAMP_EDGE_CLEARANCE + support - s_max)
+    return best + 1.0  # 1 u of slack against floating-point rounding
+
+
+def _min_ramp_drop(params: TrajectoryParams) -> float:
+    """Minimum drop of a surf-ramp segment so its landing slab clears the wedge.
+
+    The rider leaves the ridge top with the horizontal exit speed
+    ``ramp_entry_speed * BOOST`` and falls ``drop``, so the ballistic landing
+    point is ``v_h * sqrt(2 * drop / g)`` past the wedge far end.  It must reach
+    :func:`_ramp_landing_threshold`, otherwise the landing slab cannot keep both
+    the edge clearance and the 24 u landing margin the validator requires.
+    """
+    from .ramps import BOOST, GRAVITY  # ramps imports this module: keep this local
+
+    v_h = params.ramp_entry_speed * BOOST
+    return GRAVITY / 2.0 * (_ramp_landing_threshold(params) / v_h) ** 2
 
 
 def _deck_state_fits(
@@ -395,7 +486,13 @@ def plan_segment_kinds(
             for _ in range(64):
                 indices = list(range(length))
                 rng.shuffle(indices)
-                positions = set(indices[:deck_ramps])
+                # Segment 0 is the straight warm-up hop and never rides a ramp.
+                allowed = [
+                    position
+                    for position in indices
+                    if not (covered == 0 and position == 0)
+                ]
+                positions = set(allowed[:deck_ramps])
                 trial = [position in positions for position in range(length)]
                 ok, trial_is_ramp, trial_run = _deck_state_fits(
                     trial, prev_is_ramp, flat_run, max_flat_streak
@@ -422,7 +519,7 @@ def plan_segment_kinds(
                         return []
                     for kind in ((True, False) if left > 0 else (False,)):
                         if kind:
-                            if is_ramp:
+                            if is_ramp or (covered == 0 and pos == 0):
                                 continue
                             step_is_ramp, step_run = True, 0
                         else:
@@ -466,13 +563,15 @@ class TrajectoryParams:
     max_attempts: int = 64
     max_restarts: int = 16
     ramp_every: int = 0            # 0 = no ramps; N >= 2 = target 1 ramp per N segments
-    ramp_length: float = 384.0
+    ramp_length: float = 512.0
     ramp_base_width: float = 128.0
     ramp_slope: float = 50.0
     ramp_entry_speed: float = 380.0
     ramp_entry_offset: float = 64.0  # gap between entry edge and ramp near end
     landing_scale: float = 1.6       # landing platform XY scale after a ramp
     max_flat_streak: int = 3         # max consecutive flat jumps while ramps are on
+    first_gap_max: float = DEFAULT_FIRST_GAP_MAX  # gap cap on the straight first hop
+    v_entry: float = 310.0           # ordinary-hop horizontal entry speed (u/s), from the preset
     wave_len: Tuple[int, int] | None = None  # (3, 5) enables tiers; None/(0, 0) = off
     clearance_z: float = DEFAULT_CLEARANCE_Z  # vertical separation between tiers
     ascent: str = "push"             # "push" (reserved shaft) or "ramp" (stepped uphill)
@@ -482,6 +581,8 @@ class TrajectoryParams:
     allow_uphill: bool = False       # allow a negative drop range (uphill flat hops)
     checkpoint_every: Tuple[int, int] | None = None  # (6, 8) enables rest checkpoints
     spawn_count: Tuple[int, int] | int | None = None  # (6, 8) enables the spawn grid
+    finish: bool = True              # last platform = finish platform + finish zone
+    secrets_count: Tuple[int, int] | int | None = (1, 2)  # 0/None = off
 
     @property
     def waves_enabled(self) -> bool:
@@ -528,6 +629,10 @@ class TrajectoryParams:
             raise ValueError("ramp_every must be >= 2: a ramp needs a flat segment to land on and drop from")
         if self.ramp_entry_offset < 0:
             raise ValueError("ramp_entry_offset must be >= 0")
+        if self.first_gap_max <= 0:
+            raise ValueError("first_gap_max must be > 0")
+        if self.v_entry <= 0:
+            raise ValueError("v_entry must be > 0")
         if self.landing_scale < 1:
             raise ValueError("landing_scale must be >= 1")
         if self.max_flat_streak < 1:
@@ -571,10 +676,22 @@ class TrajectoryParams:
                 or int(self.spawn_count[0]) > int(self.spawn_count[1])
             ):
                 raise ValueError("spawn_count must be a positive (low, high) pair")
+        if not isinstance(self.finish, bool):
+            raise ValueError("finish must be a bool")
+        if self.secrets_count is not None:
+            if isinstance(self.secrets_count, bool):
+                raise ValueError("secrets_count must be None, an int >= 0 or a (low, high) pair")
+            if isinstance(self.secrets_count, int):
+                if self.secrets_count < 0:
+                    raise ValueError("secrets_count must be >= 0")
+            elif (
+                len(self.secrets_count) != 2
+                or int(self.secrets_count[0]) < 0
+                or int(self.secrets_count[0]) > int(self.secrets_count[1])
+            ):
+                raise ValueError("secrets_count must be a non-negative (low, high) pair")
         if self.waves_enabled:
             if self.ascent == "ramp":
-                if self.max_flat_streak < ASCENT_RAMP_STEPS[0]:
-                    raise ValueError("ramp ascent needs max_flat_streak >= 2")
                 if not (self.turn[0] <= -TURN_EPS or self.turn[1] >= TURN_EPS):
                     raise ValueError("ramp ascent needs a nonzero turn range")
         if self.ramp_every >= 1:
@@ -658,6 +775,8 @@ class Trajectory:
     tiers: Tuple[Tier, ...] = ()
     checkpoints: Tuple[int, ...] = ()
     spawn_count: int = 1
+    secrets: Tuple["Secret", ...] = ()
+    finish_platform: int | None = None
 
     @property
     def ascents(self) -> Tuple[Ascent, ...]:
@@ -668,6 +787,19 @@ class Trajectory:
 class TrajectoryError(ValueError):
     """Raised when trajectory generation fails due to too many restarts."""
     pass
+
+
+def _finalize(trajectory: Trajectory, rng: random.Random) -> Trajectory:
+    """Attach the finish platform index and plan secrets (RNG drawn last).
+
+    Called once the main chain is fully generated, so the seeded stream the
+    chain consumed is untouched and the golden waves-off hash is preserved.
+    """
+    from .secrets import plan_secrets  # local import: secrets imports this module
+
+    finish_platform = len(trajectory.platforms) - 1 if trajectory.params.finish else None
+    secrets = plan_secrets(trajectory, rng)
+    return replace(trajectory, secrets=secrets, finish_platform=finish_platform)
 
 
 def _sample_turn(
@@ -707,6 +839,68 @@ def _sample_turn(
 def _xy_overlap(a: Aabb, b: Aabb) -> bool:
     mask = overlap_mask(a, b)
     return mask[0] and mask[1]
+
+
+def _xy_footprints_overlap(a: Aabb, b: Aabb) -> bool:
+    """True when the XY footprints of ``a`` and ``b`` intersect."""
+    sep = separation(a, b)
+    return sep[0] <= 0.0 and sep[1] <= 0.0
+
+
+def _z_gap(a: Aabb, b: Aabb) -> float:
+    """Vertical air between two AABBs (0 when their Z spans touch or overlap)."""
+    if a.min[2] >= b.max[2]:
+        return a.min[2] - b.max[2]
+    if b.min[2] >= a.max[2]:
+        return b.min[2] - a.max[2]
+    return 0.0
+
+
+def _ramp_neighbour_ok(ramp_aabb: Aabb, slab: Aabb) -> bool:
+    """A wedge next to ``slab`` must never be pinched under/over it.
+
+    When the XY footprints overlap the vertical air has to be at least
+    ``RAMP_EDGE_CLEARANCE``; otherwise the free horizontal gap is what matters
+    and the caller checks it explicitly.
+    """
+    if not _xy_footprints_overlap(ramp_aabb, slab):
+        return True
+    return _z_gap(ramp_aabb, slab) + 1e-6 >= RAMP_EDGE_CLEARANCE
+
+
+def _ridge_end_distance(
+    prev: "Platform", ramp: "SurfRamp", params: TrajectoryParams
+) -> float:
+    """Distance along the travel direction from ``prev`` centre to the wedge far end."""
+    d = unit_direction(ramp.heading)
+    exit_dist = ray_exit((prev.size[0] / 2, prev.size[1] / 2), d)
+    return exit_dist + params.ramp_entry_offset + params.ramp_length
+
+
+def _landing_shift(
+    prev: "Platform",
+    ramp: "SurfRamp",
+    landing: Vec3,
+    landing_half: Vec2,
+    params: TrajectoryParams,
+) -> float:
+    """Forward offset of the landing slab centre past the ballistic landing point.
+
+    The slab's nearest corner must stay at least ``RAMP_EDGE_CLEARANCE`` beyond
+    the wedge far end (so the rider exits the ridge cleanly) while the ballistic
+    landing point sits at least ``RAMP_LANDING_MARGIN`` inside the slab.  The
+    centre is placed so the near corner is exactly at
+    ``wedge_end + RAMP_EDGE_CLEARANCE``; the ramp drop is clamped by
+    :func:`_min_ramp_drop` so the landing point keeps its margin.  ``landing_half``
+    is the slab's XY half size: a rotated direction sees the slab's leading
+    *corner*, not its centre.
+    """
+    d = unit_direction(ramp.heading)
+    end = _ridge_end_distance(prev, ramp, params)
+    along = (landing[0] - prev.center[0]) * d[0] + (landing[1] - prev.center[1]) * d[1]
+    support = abs(d[0]) * landing_half[0] + abs(d[1]) * landing_half[1]
+    landing_exit = ray_exit(landing_half, d)
+    return end + RAMP_EDGE_CLEARANCE - along + support - landing_exit
 
 
 def _cross_tier_ok(
@@ -749,9 +943,16 @@ class _TierPlan:
 
 
 def _ramp_step_bounds(params: TrajectoryParams) -> tuple[int, int]:
+    """``(min, max)`` stepped-ramp ascent hops keeping the per-step rise <= 48 u.
+
+    ``push`` is always a single hop.  A stepped ramp needs at least
+    ``ceil(ascent_ramp_rise / ASCENT_RAMP_STEP_RISE_MAX)`` hops so no step rises
+    more than the constant; the upper bound is ``ASCENT_RAMP_STEPS_MAX``.
+    """
     if params.ascent == "push":
         return (1, 1)
-    return (ASCENT_RAMP_STEPS[0], min(ASCENT_RAMP_STEPS[1], params.max_flat_streak))
+    lo = max(2, ceil(params.ascent_ramp_rise / ASCENT_RAMP_STEP_RISE_MAX))
+    return (min(lo, ASCENT_RAMP_STEPS_MAX), ASCENT_RAMP_STEPS_MAX)
 
 
 def _plan_wave_tiers(
@@ -861,16 +1062,17 @@ def _plan_wave_kinds(
             return (0, 0)
         options: list[tuple[int, int]] = []
         if forced_flat[pos]:
-            if flat_run + 1 <= max_flat:
-                res = ramp_range(pos + 1, False, flat_run + 1)
-                if res is not None:
-                    options.append(res)
+            # Ascent hops are a distinct phase: they do not count towards the
+            # descent flat streak, which resets when the ascent ends.
+            res = ramp_range(pos + 1, False, 0)
+            if res is not None:
+                options.append(res)
         else:
             if flat_run + 1 <= max_flat:
                 res = ramp_range(pos + 1, False, flat_run + 1)
                 if res is not None:
                     options.append(res)
-            if not prev_is_ramp:
+            if not prev_is_ramp and pos > 0:  # segment 0 is always a flat warm-up hop
                 res = ramp_range(pos + 1, True, 0)
                 if res is not None:
                     options.append((res[0] + 1, res[1] + 1))
@@ -891,7 +1093,7 @@ def _plan_wave_kinds(
         if pos == total:
             return left == 0
         if forced_flat[pos]:
-            return flat_run + 1 <= max_flat and feasible(pos + 1, False, flat_run + 1, left)
+            return feasible(pos + 1, False, 0, left)
         if flat_run + 1 <= max_flat and feasible(pos + 1, False, flat_run + 1, left):
             return True
         return (not prev_is_ramp) and feasible(pos + 1, True, 0, left - 1)
@@ -901,9 +1103,15 @@ def _plan_wave_kinds(
     flat_run = 0
     left = target
     for pos in range(total):
+        if forced_flat[pos]:
+            # Ascent hops are a distinct phase: they are forced flat and do not
+            # extend the descent flat streak, which resets when the ascent ends.
+            kinds.append(False)
+            prev_is_ramp, flat_run = False, 0
+            continue
         options: list[bool] = []
         if (
-            not forced_flat[pos]
+            pos > 0  # segment 0 is always a flat warm-up hop
             and not prev_is_ramp
             and left > 0
             and feasible(pos + 1, True, 0, left - 1)
@@ -976,14 +1184,40 @@ def _generate_waves(
             placed = False
             for _ in range(params.max_attempts):
                 if spec.descent:
-                    drop_lo = max(params.drop[0], 0.0) if rides_ramp else params.drop[0]
+                    if rides_ramp:
+                        drop_lo = min(
+                            max(params.drop[0], 0.0, _min_ramp_drop(params)),
+                            params.drop[1],
+                        )
+                    else:
+                        drop_lo = params.drop[0]
                     drop = rng.uniform(drop_lo, params.drop[1])
                     forced_flip = yaw_run >= 2 and yaw_sign != 0
                     turn = _sample_turn(rng, params, forced_flip, yaw_sign)
-                    if rides_ramp:
+                    if seg_index == 0:
+                        # Fixed warm-up hop off the start platform: straight,
+                        # never uphill, and capped by first_gap_max.
+                        rides_ramp = False
+                        drop = abs(drop)
+                        turn = 0.0
+                        limit = reach_limit(FIRST_HOP_V_ENTRY, drop)
+                        if limit is None:
+                            continue
+                        upper = min(
+                            params.first_gap_max,
+                            max_gap_for(drop, params.gap[1]),
+                            limit,
+                        )
+                        gap = rng.uniform(0.0, upper)
+                        if gap <= 0.0:
+                            gap = upper * 0.5
+                    elif rides_ramp:
                         gap = 0.0
                     else:
-                        allowed_max_gap = max_gap_for(drop, params.gap[1])
+                        limit = reach_limit(params.v_entry, drop)
+                        if limit is None:
+                            continue
+                        allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)
                         if allowed_max_gap < params.gap[0]:
                             continue
                         gap = rng.uniform(params.gap[0], allowed_max_gap)
@@ -1000,10 +1234,12 @@ def _generate_waves(
                             )
                         else:
                             turn = 0.0
-                        allowed_max_gap = max_gap_for(drop, params.gap[1])
-                        if allowed_max_gap < params.gap[0]:
+                        limit = reach_limit(params.v_entry, drop)
+                        if limit is None:
                             continue
-                        gap = rng.uniform(params.gap[0], allowed_max_gap)
+                        allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)
+                        gap_lo = min(params.gap[0], allowed_max_gap * 0.5)
+                        gap = rng.uniform(gap_lo, allowed_max_gap)
 
                 heading = wrap_angle(headings[-1] + turn)
                 d = unit_direction(heading)
@@ -1052,15 +1288,19 @@ def _generate_waves(
                         ramp.exit_velocity(params.ramp_entry_speed),
                         target_z=prev.center[2] - drop,
                     )
+                    # The landing slab is pushed past the wedge far end by
+                    # RAMP_EDGE_CLEARANCE so the rider exits the ridge cleanly
+                    # instead of landing under the slab edge.
                     candidate_ramp = ramp
                     candidate_size: Vec3 = _landing_size(
                         params, seg_index + 1, checkpoints, base_size=landing_size
                     )
                     landing_half: Vec2 = (candidate_size[0] / 2, candidate_size[1] / 2)
                     landing_exit = ray_exit(landing_half, d)
+                    shift = _landing_shift(prev, ramp, landing, landing_half, params)
                     center = (
-                        landing[0] + d[0] * landing_exit,
-                        landing[1] + d[1] * landing_exit,
+                        landing[0] + d[0] * (landing_exit + shift),
+                        landing[1] + d[1] * (landing_exit + shift),
                         prev.center[2] - drop,
                     )
                     gap = 0.0
@@ -1144,6 +1384,11 @@ def _generate_waves(
                     if earlier_ramps and min_clearance(candidate.aabb, earlier_ramps) < params.clearance:
                         continue
                     if candidate_ramp is not None and overlap(candidate.aabb, candidate_ramp.aabb):
+                        continue
+                    if candidate_ramp is not None and (
+                        not _ramp_neighbour_ok(candidate_ramp.aabb, prev.aabb)
+                        or not _ramp_neighbour_ok(candidate_ramp.aabb, candidate.aabb)
+                    ):
                         continue
                     if not _cross_tier_ok(
                         candidate.aabb,
@@ -1242,17 +1487,20 @@ def _generate_waves(
         bounds = bounds.union(ramp.aabb)
     for _, shaft in shafts:
         bounds = bounds.union(shaft)
-    return Trajectory(
-        params,
-        platforms,
-        tuple(segments),
-        restarts,
-        bounds,
-        tuple(ramps),
-        decks,
-        tuple(tiers),
-        checkpoints,
-        spawn_count,
+    return _finalize(
+        Trajectory(
+            params,
+            platforms,
+            tuple(segments),
+            restarts,
+            bounds,
+            tuple(ramps),
+            decks,
+            tuple(tiers),
+            checkpoints,
+            spawn_count,
+        ),
+        rng,
     )
 
 
@@ -1325,15 +1573,44 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
             segment_index = i - 1
             rides_ramp = kinds[segment_index] if segment_index < len(kinds) else False
             for _ in range(params.max_attempts):
-                drop_lo = max(params.drop[0], 0.0) if rides_ramp else params.drop[0]
+                if rides_ramp:
+                    drop_lo = min(
+                        max(params.drop[0], 0.0, _min_ramp_drop(params)),
+                        params.drop[1],
+                    )
+                else:
+                    drop_lo = params.drop[0]
                 drop = rng.uniform(drop_lo, params.drop[1])
+                if segment_index == 0:
+                    # Fixed warm-up hop off the start platform: straight, never
+                    # uphill, and capped by first_gap_max.
+                    rides_ramp = False
+                    drop = abs(drop)
                 if rides_ramp:
                     gap = 0.0
                 else:
-                    allowed_max_gap = max_gap_for(drop, params.gap[1])
-                    if allowed_max_gap < params.gap[0]:
+                    speed = FIRST_HOP_V_ENTRY if segment_index == 0 else params.v_entry
+                    limit = reach_limit(speed, drop)
+                    if limit is None:
                         continue
-                    gap = rng.uniform(params.gap[0], allowed_max_gap)
+                    allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)
+                    if segment_index == 0:
+                        allowed_max_gap = min(allowed_max_gap, params.first_gap_max)
+                        gap_lo = 0.0
+                    else:
+                        # Uphill hops cannot reach gap[0]: the flat reach bound
+                        # (v_entry * t * 0.85) is already below it, so they aim at
+                        # the lower half of the reach instead of failing forever.
+                        if drop >= 0.0 and allowed_max_gap < params.gap[0]:
+                            continue
+                        gap_lo = (
+                            params.gap[0]
+                            if drop >= 0.0
+                            else min(params.gap[0], allowed_max_gap * 0.5)
+                        )
+                    gap = rng.uniform(gap_lo, allowed_max_gap)
+                    if gap <= 0.0:
+                        gap = allowed_max_gap * 0.5
                 forced_flip = yaw_run >= 2 and yaw_sign != 0
                 if forced_flip and yaw_sign > 0 and params.turn[0] < 0:
                     turn = rng.uniform(params.turn[0], 0.0)
@@ -1341,6 +1618,8 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                     turn = rng.uniform(0.0, params.turn[1])
                 else:
                     turn = rng.uniform(params.turn[0], params.turn[1])
+                if segment_index == 0:
+                    turn = 0.0
 
                 heading = wrap_angle(headings[-1] + turn)
                 d = unit_direction(heading)
@@ -1383,16 +1662,18 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                         ramp.exit_velocity(params.ramp_entry_speed),
                         target_z=prev.center[2] - drop,
                     )
+                    # The landing slab is pushed past the wedge far end by
+                    # RAMP_EDGE_CLEARANCE so the rider exits the ridge cleanly.
                     candidate_ramp = ramp
                     candidate_size: Vec3 = _landing_size(
                         params, i, checkpoints, base_size=landing_size
                     )
-                    # The widened landing platform's leading edge sits at the landing point.
                     landing_half: Vec2 = (candidate_size[0] / 2, candidate_size[1] / 2)
                     landing_exit = ray_exit(landing_half, d)
+                    shift = _landing_shift(prev, ramp, landing, landing_half, params)
                     center = (
-                        landing[0] + d[0] * landing_exit,
-                        landing[1] + d[1] * landing_exit,
+                        landing[0] + d[0] * (landing_exit + shift),
+                        landing[1] + d[1] * (landing_exit + shift),
                         prev.center[2] - drop,
                     )
                     gap = 0.0  # distance from the ramp's far edge to the platform's leading edge
@@ -1419,6 +1700,11 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                 if earlier_ramps and min_clearance(candidate.aabb, earlier_ramps) < params.clearance:
                     continue
                 if candidate_ramp is not None and overlap(candidate.aabb, candidate_ramp.aabb):
+                    continue
+                if candidate_ramp is not None and (
+                    not _ramp_neighbour_ok(candidate_ramp.aabb, prev.aabb)
+                    or not _ramp_neighbour_ok(candidate_ramp.aabb, candidate.aabb)
+                ):
                     continue
 
                 chain.append(candidate)
@@ -1460,15 +1746,18 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
         bounds = bounds.union(platform.aabb)
     for _, ramp in ramps:
         bounds = bounds.union(ramp.aabb)
-    return Trajectory(
-        params,
-        platforms,
-        tuple(segments),
-        restarts,
-        bounds,
-        tuple(ramps),
-        decks,
-        (),
-        checkpoints,
-        spawn_count,
+    return _finalize(
+        Trajectory(
+            params,
+            platforms,
+            tuple(segments),
+            restarts,
+            bounds,
+            tuple(ramps),
+            decks,
+            (),
+            checkpoints,
+            spawn_count,
+        ),
+        rng,
     )

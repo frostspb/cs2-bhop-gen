@@ -12,6 +12,7 @@ from bhop_gen.geometry.ramps import landing_point
 from bhop_gen.geometry.trajectory import (
     DECK_MAX,
     DECK_MIN,
+    RAMP_EDGE_CLEARANCE,
     Difficulty,
     GAP_REFERENCE_DROP,
     GAP_SLOPE_MARGIN,
@@ -24,7 +25,7 @@ from bhop_gen.geometry.trajectory import (
     ray_exit,
     unit_direction,
 )
-from bhop_gen.layouts import linear_map
+from bhop_gen.layouts import architecture_boxes, linear_map, zone_boxes
 
 
 def _mask_ids(text: str) -> str:
@@ -83,7 +84,8 @@ def test_default_gaps_are_larger_than_before() -> None:
     assert params.gap[0] > 192.0  # old gap upper bound
     assert params.gap[0] <= params.gap[1]
     traj = generate(params)
-    for segment in traj.segments:
+    assert 0.0 < traj.segments[0].gap <= params.first_gap_max
+    for segment in traj.segments[1:]:
         assert segment.gap >= params.gap[0] > 192.0
 
 
@@ -109,10 +111,14 @@ def test_max_gap_for_margin_and_monotonicity() -> None:
 def test_generation_uses_gap_rule() -> None:
     params = TrajectoryParams.for_preset("medium", count=16, seed=5, ramp_every=4, wave_len=None)
     traj = generate(params)
-    for segment, start in zip(traj.segments, traj.platforms):
+    for index, (segment, start) in enumerate(zip(traj.segments, traj.platforms)):
         if segment.is_ramp:
             continue
-        assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
+        if index == 0:
+            # The straight warm-up hop off platform 0 is capped by first_gap_max.
+            assert 0.0 < segment.gap <= params.first_gap_max
+        else:
+            assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
         # The recorded gap matches the actual platform distance for flat hops.
         d = unit_direction(start.heading)
         nxt = traj.platforms[segment.end]
@@ -151,9 +157,21 @@ def test_ramp_entry_offset_sets_back_the_ramp() -> None:
             landing_size = (traj.params.platform_size[0] * traj.params.landing_scale,
                             traj.params.platform_size[1] * traj.params.landing_scale, 0.0)
             landing_exit = ray_exit((landing_size[0] / 2, landing_size[1] / 2), d)
+            # The landing slab is pushed past the wedge far end by
+            # RAMP_EDGE_CLEARANCE when the ballistic landing point is closer.
+            wedge_end = exit_dist + offset + ramp.length
+            along_landed = (landed[0] - prev.center[0]) * d[0] + (landed[1] - prev.center[1]) * d[1]
+            support = abs(d[0]) * landing_size[0] / 2 + abs(d[1]) * landing_size[1] / 2
+            shift = (
+                wedge_end + RAMP_EDGE_CLEARANCE - along_landed - landing_exit + support
+            )
             nxt = traj.platforms[index + 1]
-            assert nxt.center[0] == pytest.approx(landed[0] + d[0] * landing_exit, abs=1e-9)
-            assert nxt.center[1] == pytest.approx(landed[1] + d[1] * landing_exit, abs=1e-9)
+            assert nxt.center[0] == pytest.approx(
+                landed[0] + d[0] * (landing_exit + shift), abs=1e-9
+            )
+            assert nxt.center[1] == pytest.approx(
+                landed[1] + d[1] * (landing_exit + shift), abs=1e-9
+            )
 
 
 def test_landing_platform_is_widened() -> None:
@@ -361,23 +379,38 @@ def test_resolve_ramp_every_follows_the_preset() -> None:
         cli.resolve_ramp_every(None, "nightmare")
 
 
+def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: int) -> int:
+    """Base slab + support columns + finish/secret room boxes for a preset trajectory."""
+    params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=ramp_every)
+    trajectory = generate(params)
+    return len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
+
+
 def test_build_document_default_uses_the_preset_density() -> None:
     medium_every = int(PRESETS[Difficulty.MEDIUM]["ramp_every"])
     default = cli.build_document(13, 1)
     explicit = cli.build_document(13, 1, medium_every, "medium")
     assert _mask_ids(default.dump()) == _mask_ids(explicit.dump())
-    assert len(default.world_meshes()) == 13 + 3  # Medium: 12 segments / 4 -> 3 ramps
+    # Medium: 12 segments / 4 -> 3 ramps, plus the base slab and support columns.
+    assert len(default.world_meshes()) == 13 + 3 + _architecture_count(
+        Difficulty.MEDIUM, 13, 1, medium_every
+    )
 
     # An explicit 0 disables ramps even though the preset carries a density.
     for preset in Difficulty:
         rampless = cli.build_document(13, 1, 0, preset.value)
-        assert len(rampless.world_meshes()) == 13
+        assert len(rampless.world_meshes()) == 13 + _architecture_count(preset, 13, 1, 0)
 
     # An explicit value overrides the preset density.
     easy_preset = cli.build_document(13, 1, None, "easy")
     easy_override = cli.build_document(13, 1, 3, "easy")
-    assert len(easy_preset.world_meshes()) == 13 + 2  # Easy: 12 segments / 5 -> 2 ramps
-    assert len(easy_override.world_meshes()) == 13 + 4
+    # Easy: 12 segments / 5 -> 2 ramps (preset) vs 12 / 3 -> 4 ramps (override).
+    assert len(easy_preset.world_meshes()) == 13 + 2 + _architecture_count(
+        Difficulty.EASY, 13, 1, 5
+    )
+    assert len(easy_override.world_meshes()) == 13 + 4 + _architecture_count(
+        Difficulty.EASY, 13, 1, 3
+    )
     assert _mask_ids(easy_preset.dump()) != _mask_ids(easy_override.dump())
 
 

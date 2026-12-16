@@ -282,9 +282,20 @@ class MapDocument:
             entity.set(ANGLES_KEY, angles, "qangle")
         return self._attach(entity)
 
-    def platform(self, box: Box) -> Element:
-        """World-level brush occupying ``box`` (template platform, rescaled)."""
-        return self._attach(scale_box(self._platform_prototype, box))
+    def platform(self, box: Box, material: str | None = None) -> Element:
+        """World-level brush occupying ``box`` (template platform, rescaled).
+
+        ``material`` optionally overrides the brush's material reference (a
+        ``materials/...`` path) so the finish/secret rooms can be recoloured
+        later; ``None`` keeps the template material.
+        """
+        mesh = self._attach(scale_box(self._platform_prototype, box))
+        if material is not None:
+            mesh_data = mesh.get("meshData")
+            if not isinstance(mesh_data, Element):
+                raise ValueError(f"{MESH_TYPE} without a meshData element")
+            mesh_data.set(MATERIALS_KEY, [material], "string_array")
+        return mesh
 
     def ramp(self, ramp: SurfRamp) -> Element:
         """World-level wedge brush shaped for ``ramp`` (the prototype stays untouched).

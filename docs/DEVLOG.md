@@ -142,3 +142,25 @@
 - CLI `--waves off|push|ramp`, `--ascent-height`; presets enable waves, checkpoints and spawns.
 - `bhop_test_v4` (medium, seed 3, count 24): 23 compiled / 0 failed, 5 push triggers (`"90 0 0"`, `960`). In-engine behaviour of `trigger_push` (set vs add velocity, landing on the receiver) and of the tier slabs pending a playtest.
 - Suite 213 green.
+
+## 2026-12-16 - Playtest fixes, Stage 3.3 (finish + secrets), Stage 3.3b (reachability validator)
+
+### Playtest fixes (bhop_test_v4, first build)
+- First hop (segment 0 -> 1) is trivial: straight, `drop >= 0` downhill, `0 < gap <= first_gap_max=96`; no ramp on segment 0.
+- `ramp_length` 384 -> 512. Ramp neighbours: ridge starts `ramp_entry_offset` beyond the entry edge; landing platform sized so the ballistic `landing_point` is inside with >= 24 u edge margin; `RAMP_EDGE_CLEARANCE = 48` (96 was infeasible: the required drop exceeded every preset).
+- `layouts.architecture_boxes(trajectory)`: support columns (`max(96, min(x,y)/2)` square) under the start and checkpoints, clipped above obstacles, skipped under a push shaft; base slab = bounds + 512, thickness 64, top 64 u below the lowest teleport slab.
+
+### Stage 3.3 - finish + secrets
+- `geometry/secrets.py`: `Secret`, `plan_secrets`. `Trajectory.finish_platform`, `Trajectory.secrets`; params `finish=True`, `secrets_count=(1, 2)`.
+- `layouts.finish_zone` / `secret_zones` / `room_boxes`: finish platform >= 256x256, trigger 128x128x128 -> finish room 512x512x256 placed 1024 u beside the map, back teleport to the start. Secret = 192x192 side platform (off-path, lower), trigger -> secret room -> back to the checkpoint at/after its segment.
+- `MapDocument.platform(box, material=None)` hook for role materials (3.5). CLI `--secrets on|off`.
+- Finish + secrets are planned after the main chain (rng stream of the chain unchanged).
+
+### Stage 3.3b - reachability validator
+- `geometry/ballistics.py`: shared constants (`SV_GRAVITY=800`, `JUMP_VZ=302`, `PLAYER_SIZE`, `v_entry` first 250, Easy 270 / Medium 310 / Hard 350, margin 0.85), `flight_time`, `reach_limit`.
+- `geometry/reachability.py`: `check_trajectory(trajectory, preset) -> ReachabilityReport`. Rules: hop `gap <= v_entry * t * 0.85`; flight corridor (player AABB 32x32x72, 16 parabola samples) free of platforms, columns, ramp ends; ramp `landing_point` inside the receiver with >= 24 u margin; push `speed^2 / 1600 >= ascent_height * 1.15`; BFS route: finish reachable from the start and from every teleport destination.
+- `cli.py`: validation runs after generation and before writing / compiling; any violation -> exit 1, no .vmap. `--no-validate` / `BHOP_SKIP_REACHABILITY=1` skip it.
+- Diagnostic on the pre-fix generator: every map (50 seeds x 3 presets) had unreachable hops, ramp landings outside the receiver (down to -95 u), underpowered push, unreachable secrets; `--waves ramp` was unplayable.
+- Fixes: hop gap `<= min(max_gap_for, reach_limit)`; landing platform extended instead of shifted; push `speed = ceil(sqrt(2*800*ascent_height*1.15))` (971 for 512); secret gap within 0.92-1.0 of the reach limit + corridor check; stepped ascent rise <= 48 u (384 -> 8 steps, max 16).
+- After the fixes: 0 violations over 450 maps (push / off / ramp). Suite 279 green, no xfail. Golden waves-off hash `624c3db4...`.
+- Backlog: remove the dead `PUSH_HEIGHT_MARGIN`; expose push speed on `Ascent`; playtest of trigger_push / tier teleports / finish / secrets still pending.

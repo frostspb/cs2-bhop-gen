@@ -16,8 +16,10 @@ from bhop_gen.layouts import (
     DESTINATION_HEIGHT,
     SPAWN_HEIGHT as LAYOUT_SPAWN_HEIGHT,
     TELEPORT_MARGIN,
+    architecture_boxes,
     linear_map,
     trajectory_map,
+    zone_boxes,
 )
 
 COUNT = 5
@@ -270,11 +272,13 @@ def _entity_origin(document: MapDocument, classname: str) -> tuple[float, float,
 
 
 def test_trajectory_map_platforms_only() -> None:
-    trajectory = generate(count=8, seed=1)
+    trajectory = generate(count=8, seed=1, finish=False, secrets_count=0)
     document = trajectory_map(trajectory)
 
     meshes = document.world_meshes()
-    assert len(meshes) == len(trajectory.platforms) == 8
+    architecture = architecture_boxes(trajectory)
+    assert len(architecture) == 2  # base slab + the start-platform column
+    assert len(meshes) == len(trajectory.platforms) + len(architecture) == 8 + 2
     for mesh, platform in zip(meshes, trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)
@@ -292,12 +296,17 @@ def test_trajectory_map_platforms_only() -> None:
     assert destination[1] == pytest.approx(first.center[1], abs=1e-9)
     assert destination[2] == pytest.approx(first.center[2] + DESTINATION_HEIGHT, abs=1e-9)
 
+    # Sun and sky follow the trajectory bounds unioned with the base slab; the
+    # slab sits below every solid and is concentric, so the top Z and the X/Y
+    # centre are unchanged.
     bounds = trajectory.bounds
-    center_x, center_y, _ = bounds.center
+    base = architecture[0]
+    lit_bounds = bounds.union(Aabb.from_center_size(base.center, base.size))
+    center_x, center_y, _ = lit_bounds.center
     sun = _entity_origin(document, "light_environment")
-    assert sun == pytest.approx((center_x, center_y, bounds.max[2] + 256.0), abs=1e-9)
+    assert sun == pytest.approx((center_x, center_y, lit_bounds.max[2] + 256.0), abs=1e-9)
     sky = _entity_origin(document, "env_sky")
-    assert sky == pytest.approx((center_x, center_y, bounds.max[2]), abs=1e-9)
+    assert sky == pytest.approx((center_x, center_y, lit_bounds.max[2]), abs=1e-9)
 
     triggers = document.entities("trigger_teleport")
     assert len(triggers) == 1
@@ -324,17 +333,18 @@ def test_trajectory_map_platforms_only() -> None:
 
 
 def test_trajectory_map_with_ramps() -> None:
-    trajectory = generate(count=13, seed=1, ramp_every=4)
+    trajectory = generate(count=13, seed=1, ramp_every=4, finish=False, secrets_count=0)
     assert [segment for segment, _ in trajectory.ramps] == [3, 7, 11]
     document = trajectory_map(trajectory)
 
     meshes = document.world_meshes()
-    assert len(meshes) == 13 + 3
+    architecture = architecture_boxes(trajectory)
+    assert len(meshes) == 13 + 3 + len(architecture)
     for mesh, platform in zip(meshes[:13], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)
         assert high == pytest.approx(platform.aabb.max, abs=1e-9)
-    for mesh, (_, ramp) in zip(meshes[13:], trajectory.ramps):
+    for mesh, (_, ramp) in zip(meshes[13:16], trajectory.ramps):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(ramp.aabb.min, abs=1e-9)
         assert high == pytest.approx(ramp.aabb.max, abs=1e-9)
@@ -373,17 +383,16 @@ def test_build_document_layout_selection() -> None:
     medium = TrajectoryParams.for_preset("medium", count=13, seed=1)
     assert medium.ramp_every == 4
     default_document = build_document(13, 1)
-    assert _mask_ids(default_document.dump()) == _mask_ids(
-        trajectory_map(generate(medium)).dump()
-    )
-    # 13 platforms plus the ramps generated for segments 3, 7 and 11.
-    assert len(default_document.world_meshes()) == 13 + 3
+    medium_traj = generate(medium)
+    assert _mask_ids(default_document.dump()) == _mask_ids(trajectory_map(medium_traj).dump())
+    # 13 platforms, the ramps for segments 2, 6 and 9, plus the architecture.
+    assert len(default_document.world_meshes()) == 13 + 3 + len(architecture_boxes(medium_traj)) + len(zone_boxes(medium_traj))
 
     trajectory_document = build_document(12, 1, 4)
-    trajectory = generate(count=12, seed=1, ramp_every=4)
-    assert [segment for segment, _ in trajectory.ramps] == [3, 7]
-    # 12 platforms plus the ramps generated for segments 3 and 7.
-    assert len(trajectory_document.world_meshes()) == 12 + 2
+    trajectory = generate(TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4))
+    assert [segment for segment, _ in trajectory.ramps] == [2, 6]
+    # 12 platforms, the ramps for segments 2 and 6, plus the architecture.
+    assert len(trajectory_document.world_meshes()) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
 
 
 def test_cli_gen_trajectory(tmp_path: Path) -> None:
@@ -415,17 +424,16 @@ def test_cli_gen_trajectory(tmp_path: Path) -> None:
     children = world.get("children")
     assert isinstance(children, list)
     meshes = [child for child in children if isinstance(child, Element) and child.type == "CMapMesh"]
-    assert len(meshes) == 12 + 2
-
     trajectory = generate(
         TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4, wave_len=None)
     )
     assert [segment for segment, _ in trajectory.ramps] == [3, 7]
+    assert len(meshes) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
     for mesh, platform in zip(meshes[:12], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)
         assert high == pytest.approx(platform.aabb.max, abs=1e-9)
-    for mesh, (_, ramp) in zip(meshes[12:], trajectory.ramps):
+    for mesh, (_, ramp) in zip(meshes[12:14], trajectory.ramps):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(ramp.aabb.min, abs=1e-9)
         assert high == pytest.approx(ramp.aabb.max, abs=1e-9)

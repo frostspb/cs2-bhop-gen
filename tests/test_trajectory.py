@@ -1,5 +1,7 @@
 import pytest
 from bhop_gen.geometry.trajectory import (
+    RAMP_EDGE_CLEARANCE,
+    RAMP_LANDING_MARGIN,
     TrajectoryParams, 
     TrajectoryError, 
     generate, 
@@ -62,8 +64,12 @@ def test_segment_properties():
     P = TrajectoryParams()
     traj = generate(P)
     
-    # Check all segments have gaps within bounds (the upper bound scales with drop)
-    for segment in traj.segments:
+    # Check all segments have gaps within bounds (the upper bound scales with
+    # drop); the straight warm-up hop off platform 0 is capped by first_gap_max.
+    for index, segment in enumerate(traj.segments):
+        if index == 0:
+            assert 0.0 < segment.gap <= P.first_gap_max
+            continue
         assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
         
     # Check all drops within bounds
@@ -218,7 +224,9 @@ def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
         # ``exit_point`` z is the wedge mid-height (center.z); the ride leaves at the ridge top
         assert ramp.exit_point()[2] == pytest.approx(prev.center[2] - ramp.height / 2, abs=1e-9)
 
-        # The widened landing platform's leading edge sits at the ballistic landing point
+        # The landing platform's leading corner clears the wedge far end by
+        # RAMP_EDGE_CLEARANCE along the travel direction; the ballistic landing
+        # point already clears it or the slab is pushed forward along d.
         assert prev.center[2] - nxt.center[2] == pytest.approx(segment.drop, abs=1e-9)
         exit_x, exit_y, _ = ramp.exit_point()
         landed = landing_point(
@@ -230,10 +238,60 @@ def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
         assert nxt.size[1] == pytest.approx(P.platform_size[1] * P.landing_scale, abs=1e-9)
         assert nxt.size[2] == pytest.approx(P.platform_size[2], abs=1e-9)
         landing_exit = ray_exit((nxt.size[0] / 2, nxt.size[1] / 2), d)
-        assert nxt.center[0] == pytest.approx(landed[0] + d[0] * landing_exit, abs=1e-9)
-        assert nxt.center[1] == pytest.approx(landed[1] + d[1] * landing_exit, abs=1e-9)
+        wedge_end = exit_dist + P.ramp_entry_offset + P.ramp_length
+        along_landed = (landed[0] - prev.center[0]) * d[0] + (landed[1] - prev.center[1]) * d[1]
+        support = abs(d[0]) * nxt.size[0] / 2 + abs(d[1]) * nxt.size[1] / 2
+        expected_shift = (
+            wedge_end + RAMP_EDGE_CLEARANCE - along_landed - landing_exit + support
+        )
+        assert nxt.center[0] == pytest.approx(
+            landed[0] + d[0] * (landing_exit + expected_shift), abs=1e-9
+        )
+        assert nxt.center[1] == pytest.approx(
+            landed[1] + d[1] * (landing_exit + expected_shift), abs=1e-9
+        )
         assert nxt.center[2] == pytest.approx(landed[2], abs=1e-9)
         assert segment.gap == 0.0
+        # The ballistic landing point keeps the 24 u edge margin the validator wants.
+        margin = min(
+            landed[0] - nxt.aabb.min[0],
+            nxt.aabb.max[0] - landed[0],
+            landed[1] - nxt.aabb.min[1],
+            nxt.aabb.max[1] - landed[1],
+        )
+        assert margin >= RAMP_LANDING_MARGIN - 1e-6
+
+        # Horizontal geometry of the wedge against its entry and landing slabs.
+        low_x, high_x = nxt.aabb.min[0], nxt.aabb.max[0]
+        low_y, high_y = nxt.aabb.min[1], nxt.aabb.max[1]
+        corners = [(x, y) for x in (low_x, high_x) for y in (low_y, high_y)]
+        leading = min(
+            (c[0] - prev.center[0]) * d[0] + (c[1] - prev.center[1]) * d[1]
+            for c in corners
+        )
+        assert leading - wedge_end >= RAMP_EDGE_CLEARANCE - 1e-6
+        # Entry gap: the wedge ridge starts ramp_entry_offset past the platform
+        # edge along the travel direction and the AABBs are disjoint in XY.
+        assert not (ramp.aabb.min[0] < prev.aabb.max[0] - 1e-6 and prev.aabb.min[0] < ramp.aabb.max[0] - 1e-6
+                    and ramp.aabb.min[1] < prev.aabb.max[1] - 1e-6 and prev.aabb.min[1] < ramp.aabb.max[1] - 1e-6)
+        # When XY footprints of the wedge and either neighbour overlap, the
+        # vertical air between them keeps RAMP_EDGE_CLEARANCE.
+        for slab in (prev.aabb, nxt.aabb):
+            xy_overlap = (
+                ramp.aabb.min[0] < slab.max[0] - 1e-6
+                and slab.min[0] < ramp.aabb.max[0] - 1e-6
+                and ramp.aabb.min[1] < slab.max[1] - 1e-6
+                and slab.min[1] < ramp.aabb.max[1] - 1e-6
+            )
+            if not xy_overlap:
+                continue
+            if ramp.aabb.min[2] >= slab.max[2]:
+                z_gap = ramp.aabb.min[2] - slab.max[2]
+            elif slab.min[2] >= ramp.aabb.max[2]:
+                z_gap = slab.min[2] - ramp.aabb.max[2]
+            else:
+                z_gap = 0.0
+            assert z_gap >= RAMP_EDGE_CLEARANCE - 1e-6
 
     # No ramp overlaps any platform; neighbours only need non-overlap, the rest need clearance
     for segment_index, ramp in traj.ramps:
@@ -291,8 +349,12 @@ def test_ramp_geometry_and_landing():
 
     ramp_indices = {index for index, _ in traj.ramps}
     for index, segment in enumerate(traj.segments):
-        if index not in ramp_indices:
-            assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
+        if index in ramp_indices:
+            continue
+        if index == 0:
+            assert 0.0 < segment.gap <= P.first_gap_max
+            continue
+        assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
 
 
 def test_ramp_no_overlap():
