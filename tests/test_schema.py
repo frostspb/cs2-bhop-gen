@@ -8,7 +8,7 @@ import pytest
 from bhop_gen.cli import build_document, main
 from bhop_gen.geometry.mesh import Box, aabb_box, mesh_world_aabb
 from bhop_gen.geometry.ramps import SurfRamp
-from bhop_gen.geometry.trajectory import generate
+from bhop_gen.geometry.trajectory import TrajectoryParams, generate
 from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, template_text
 from bhop_gen.layouts import (
@@ -358,9 +358,20 @@ def _mask_ids(text: str) -> str:
     return re.sub(r'("referenceID" "uint64" )"0x[0-9a-fA-F]+"', r'\1"<ref>"', text)
 
 
-def test_build_document_keeps_the_linear_default() -> None:
+def test_build_document_layout_selection() -> None:
     # Two separate documents get fresh GUIDs, so compare them modulo ids.
+    # The plain linear row survives only for an explicit ramp_every=0 at the default seed.
     assert _mask_ids(build_document(5, 0, 0).dump()) == _mask_ids(linear_map(5).dump())
+
+    # The default call follows the Medium preset, so it now carries ramps.
+    medium = TrajectoryParams.for_preset("medium", count=13, seed=1)
+    assert medium.ramp_every == 4
+    default_document = build_document(13, 1)
+    assert _mask_ids(default_document.dump()) == _mask_ids(
+        trajectory_map(generate(medium)).dump()
+    )
+    # 13 platforms plus the ramps generated for segments 3, 7 and 11.
+    assert len(default_document.world_meshes()) == 13 + 3
 
     trajectory_document = build_document(12, 1, 4)
     trajectory = generate(count=12, seed=1, ramp_every=4)

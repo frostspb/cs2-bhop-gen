@@ -3,6 +3,7 @@ from bhop_gen.geometry.trajectory import (
     TrajectoryParams, 
     TrajectoryError, 
     generate, 
+    max_gap_for,
     ray_exit, 
     wrap_angle,
     unit_direction
@@ -61,9 +62,9 @@ def test_segment_properties():
     P = TrajectoryParams()
     traj = generate(P)
     
-    # Check all segments have gaps within bounds
+    # Check all segments have gaps within bounds (the upper bound scales with drop)
     for segment in traj.segments:
-        assert P.gap[0] <= segment.gap <= P.gap[1]
+        assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
         
     # Check all drops within bounds
     for segment in traj.segments:
@@ -198,25 +199,26 @@ def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
         prev = traj.platforms[segment_index]
         nxt = traj.platforms[segment_index + 1]
         d = unit_direction(prev.heading)  # the leaving heading == this segment's heading
-        exit_dist = ray_exit(half, d)
+        exit_dist = ray_exit((prev.size[0] / 2, prev.size[1] / 2), d)
 
-        # The ridge top starts on the predecessor's edge, z == prev top
+        # The ridge top starts set back from the predecessor's edge by ramp_entry_offset
         ridge_start, ridge_end = ramp.vertices()[:2]
         assert ridge_start[2] == pytest.approx(prev.center[2], abs=1e-9)
         assert ridge_end[2] == pytest.approx(prev.center[2], abs=1e-9)
-        assert ridge_start[0] == pytest.approx(prev.center[0] + d[0] * exit_dist, abs=1e-9)
-        assert ridge_start[1] == pytest.approx(prev.center[1] + d[1] * exit_dist, abs=1e-9)
+        ridge_offset = exit_dist + P.ramp_entry_offset
+        assert ridge_start[0] == pytest.approx(prev.center[0] + d[0] * ridge_offset, abs=1e-9)
+        assert ridge_start[1] == pytest.approx(prev.center[1] + d[1] * ridge_offset, abs=1e-9)
         # the ridge itself spans L along d, so its midpoint is half a ramp further on
         assert (ridge_start[0] + ridge_end[0]) / 2 == pytest.approx(
-            prev.center[0] + d[0] * (exit_dist + P.ramp_length / 2), abs=1e-9
+            prev.center[0] + d[0] * (ridge_offset + P.ramp_length / 2), abs=1e-9
         )
         assert (ridge_start[1] + ridge_end[1]) / 2 == pytest.approx(
-            prev.center[1] + d[1] * (exit_dist + P.ramp_length / 2), abs=1e-9
+            prev.center[1] + d[1] * (ridge_offset + P.ramp_length / 2), abs=1e-9
         )
         # ``exit_point`` z is the wedge mid-height (center.z); the ride leaves at the ridge top
         assert ramp.exit_point()[2] == pytest.approx(prev.center[2] - ramp.height / 2, abs=1e-9)
 
-        # The next platform's leading edge sits at the ballistic landing point
+        # The widened landing platform's leading edge sits at the ballistic landing point
         assert prev.center[2] - nxt.center[2] == pytest.approx(segment.drop, abs=1e-9)
         exit_x, exit_y, _ = ramp.exit_point()
         landed = landing_point(
@@ -224,8 +226,12 @@ def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
             ramp.exit_velocity(P.ramp_entry_speed),
             prev.center[2] - segment.drop,
         )
-        assert nxt.center[0] == pytest.approx(landed[0] + d[0] * exit_dist, abs=1e-9)
-        assert nxt.center[1] == pytest.approx(landed[1] + d[1] * exit_dist, abs=1e-9)
+        assert nxt.size[0] == pytest.approx(P.platform_size[0] * P.landing_scale, abs=1e-9)
+        assert nxt.size[1] == pytest.approx(P.platform_size[1] * P.landing_scale, abs=1e-9)
+        assert nxt.size[2] == pytest.approx(P.platform_size[2], abs=1e-9)
+        landing_exit = ray_exit((nxt.size[0] / 2, nxt.size[1] / 2), d)
+        assert nxt.center[0] == pytest.approx(landed[0] + d[0] * landing_exit, abs=1e-9)
+        assert nxt.center[1] == pytest.approx(landed[1] + d[1] * landing_exit, abs=1e-9)
         assert nxt.center[2] == pytest.approx(landed[2], abs=1e-9)
         assert segment.gap == 0.0
 
@@ -286,7 +292,7 @@ def test_ramp_geometry_and_landing():
     ramp_indices = {index for index, _ in traj.ramps}
     for index, segment in enumerate(traj.segments):
         if index not in ramp_indices:
-            assert P.gap[0] <= segment.gap <= P.gap[1]
+            assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
 
 
 def test_ramp_no_overlap():
@@ -366,5 +372,7 @@ def test_ramp_indices_survive_restarts():
     indices = [index for index, _ in traj.ramps]
     assert indices == sorted(indices)
     assert len(indices) == len(set(indices))
-    expected = [i for i in range(len(traj.segments)) if i % P.ramp_every == P.ramp_every - 1]
+    expected = [i for i, segment in enumerate(traj.segments) if segment.is_ramp]
     assert indices == expected
+    assert len(indices) == len(traj.segments) // P.ramp_every
+    assert all(b - a >= 2 for a, b in zip(indices, indices[1:]))

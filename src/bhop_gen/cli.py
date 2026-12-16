@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from bhop_gen.compiler.runner import DEFAULT_CS2_ROOT, CompileResult, compile_map
-from bhop_gen.geometry.trajectory import TrajectoryParams, generate
+from bhop_gen.geometry.trajectory import PRESETS, Difficulty, TrajectoryParams, generate
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import linear_map, trajectory_map
 
@@ -17,14 +17,34 @@ ADDON: str = "bhop_ai"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 DEFAULT_COUNT: int = 5
 DEFAULT_SEED: int = 0
-DEFAULT_RAMP_EVERY: int = 0
+DEFAULT_RAMP_EVERY: int | None = None
+DEFAULT_PRESET: str = "medium"
 
 
-def build_document(count: int = DEFAULT_COUNT, seed: int = DEFAULT_SEED, ramp_every: int = DEFAULT_RAMP_EVERY) -> MapDocument:
-    """Pick the layout: the plain linear row only for the default seed and no ramps."""
-    if seed == DEFAULT_SEED and ramp_every == DEFAULT_RAMP_EVERY:
+def resolve_ramp_every(ramp_every: int | None, preset: str = DEFAULT_PRESET) -> int:
+    """``None`` follows the preset's density; an explicit value always wins (``0`` = no ramps)."""
+    if ramp_every is not None:
+        return ramp_every
+    return int(PRESETS[Difficulty(preset)]["ramp_every"])
+
+
+def build_document(
+    count: int = DEFAULT_COUNT,
+    seed: int = DEFAULT_SEED,
+    ramp_every: int | None = DEFAULT_RAMP_EVERY,
+    preset: str = DEFAULT_PRESET,
+) -> MapDocument:
+    """Pick the layout: the plain linear row only for the default seed without ramps.
+
+    ``ramp_every=None`` takes the density from ``preset``, so the default call
+    ``build_document(count, seed)`` yields the Medium preset with ramps, while
+    ``build_document(count, seed, 0)`` keeps the rampless map.
+    """
+    every = resolve_ramp_every(ramp_every, preset)
+    if seed == DEFAULT_SEED and every == 0:
         return linear_map(count)
-    return trajectory_map(generate(TrajectoryParams(count=count, seed=seed, ramp_every=ramp_every)))
+    params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=every)
+    return trajectory_map(generate(params))
 
 
 def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
@@ -34,7 +54,13 @@ def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
         "--ramp-every",
         type=int,
         default=DEFAULT_RAMP_EVERY,
-        help="every N-th segment rides a surf ramp (0 = none)",
+        help="target one surf ramp per N segments (default: preset value, 0 = none)",
+    )
+    parser.add_argument(
+        "--preset",
+        choices=("easy", "medium", "hard"),
+        default=DEFAULT_PRESET,
+        help="difficulty preset (default: medium)",
     )
 
 
@@ -77,8 +103,14 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _generate(vmap: Path, count: int, seed: int = DEFAULT_SEED, ramp_every: int = DEFAULT_RAMP_EVERY) -> None:
-    text = build_document(count, seed, ramp_every).dump()
+def _generate(
+    vmap: Path,
+    count: int,
+    seed: int = DEFAULT_SEED,
+    ramp_every: int | None = DEFAULT_RAMP_EVERY,
+    preset: str = DEFAULT_PRESET,
+) -> None:
+    text = build_document(count, seed, ramp_every, preset).dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
     print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
@@ -119,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
                 getattr(args, "count", DEFAULT_COUNT),
                 getattr(args, "seed", DEFAULT_SEED),
                 getattr(args, "ramp_every", DEFAULT_RAMP_EVERY),
+                getattr(args, "preset", DEFAULT_PRESET),
             )
         if args.command in ("compile", "all"):
             result = _compile(vmap, cs2_root)
