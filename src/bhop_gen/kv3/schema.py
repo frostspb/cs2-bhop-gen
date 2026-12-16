@@ -53,6 +53,18 @@ SUN_CLASSNAME: Final = "light_environment"
 SKY_CLASSNAME: Final = "env_sky"
 TELEPORT_DESTINATION_CLASSNAME: Final = "info_teleport_destination"
 TRIGGER_TELEPORT_CLASSNAME: Final = "trigger_teleport"
+TRIGGER_PUSH_CLASSNAME: Final = "trigger_push"
+
+#: ``trigger_teleport`` prototype properties that do not exist on ``trigger_push``.
+TRIGGER_PUSH_DROPPED_KEYS: Final = frozenset(
+    {
+        TARGET_KEY,
+        "landmark",
+        "use_landmark_angles",
+        "mirror_player",
+        "check_if_dest_clear_for_player",
+    }
+)
 
 
 @lru_cache(maxsize=1)
@@ -238,10 +250,12 @@ class MapDocument:
         except KeyError:
             raise ValueError(f"template has no {classname!r} entity") from None
 
-    def spawn_point(self, origin: Vec3) -> Element:
-        """``info_player_terrorist`` at ``origin``."""
+    def spawn_point(self, origin: Vec3, angles: str | None = None) -> Element:
+        """``info_player_terrorist`` at ``origin``, optionally facing ``angles``."""
         entity = clone(self._prototype(SPAWN_CLASSNAME))
         _set_vec3(entity, ORIGIN_KEY, origin)
+        if angles is not None:
+            entity.set(ANGLES_KEY, angles, "qangle")
         return self._attach(entity)
 
     def sun(self, origin: Vec3, angles: str) -> Element:
@@ -257,11 +271,15 @@ class MapDocument:
         _set_vec3(entity, ORIGIN_KEY, origin)
         return self._attach(entity)
 
-    def teleport_destination(self, origin: Vec3, targetname: str) -> Element:
-        """``info_teleport_destination`` at ``origin`` with ``targetname``."""
+    def teleport_destination(
+        self, origin: Vec3, targetname: str, angles: str | None = None
+    ) -> Element:
+        """``info_teleport_destination`` at ``origin`` with ``targetname`` and optional ``angles``."""
         entity = clone(self._prototype(TELEPORT_DESTINATION_CLASSNAME))
         _set_vec3(entity, ORIGIN_KEY, origin)
         _properties(entity).set(TARGETNAME_KEY, targetname, "string")
+        if angles is not None:
+            entity.set(ANGLES_KEY, angles, "qangle")
         return self._attach(entity)
 
     def platform(self, box: Box) -> Element:
@@ -286,6 +304,57 @@ class MapDocument:
         entity.set(CHILDREN_KEY, [mesh], "element_array")
         _set_vec3(entity, ORIGIN_KEY, box.center)
         _properties(entity).set(TARGET_KEY, target, "string")
+        return self._attach(entity)
+
+    def trigger_push(
+        self,
+        box: Box,
+        direction: Vec3 = (90.0, 0.0, 0.0),
+        speed: int = 40,
+    ) -> Element:
+        """``trigger_push`` owning one brush that fills ``box``.
+
+        Cloned from the ``trigger_teleport`` template prototype because the
+        packaged reference contains no ``trigger_push`` entity.  Per the
+        ``base.fgd`` definition its ``entity_properties`` are strings:
+        ``pushdir`` is a Pitch Yaw Roll angle, ``speed`` an integer and
+        ``triggeronstarttouch`` defaults to ``"0"``; the trigger-only
+        properties of the prototype (``target``, ``landmark`` ...) are removed
+        and ``spawnflags "4097"`` (Clients + account for mass) is kept.
+        """
+        if not isinstance(speed, int) or speed <= 0:
+            raise ValueError(f"trigger_push speed must be a positive int, got {speed!r}")
+        if len(direction) != 3:
+            raise ValueError(f"pushdir must be a pitch/yaw/roll triple, got {direction!r}")
+        entity = clone(self._prototype(TRIGGER_TELEPORT_CLASSNAME))
+        children = entity.get(CHILDREN_KEY)
+        if not isinstance(children, list) or not children:
+            raise ValueError(f"{TRIGGER_TELEPORT_CLASSNAME} without a brush child")
+        mesh = scale_box(children[0], box)
+        entity.set(CHILDREN_KEY, [mesh], "element_array")
+        _set_vec3(entity, ORIGIN_KEY, box.center)
+
+        properties = _properties(entity)
+        push_attrs = [
+            Attr("pushdir", "string", format_vec3(direction)),
+            Attr("speed", "string", str(speed)),
+            Attr("triggeronstarttouch", "string", "0"),
+        ]
+        rebuilt: list[Attr] = []
+        inserted = False
+        for attr in properties.attrs:
+            if attr.key in TRIGGER_PUSH_DROPPED_KEYS:
+                continue
+            if attr.key == CLASSNAME_KEY:
+                rebuilt.append(Attr(attr.key, attr.type, TRIGGER_PUSH_CLASSNAME))
+                continue
+            rebuilt.append(attr)
+            if attr.key == "filtername":
+                rebuilt.extend(push_attrs)
+                inserted = True
+        if not inserted:
+            rebuilt.extend(push_attrs)
+        properties.attrs = rebuilt
         return self._attach(entity)
 
     # -- metadata / output ---------------------------------------------------

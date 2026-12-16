@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from bhop_gen.cli import build_document, main
+from bhop_gen.geometry.aabb import Aabb, overlap
 from bhop_gen.geometry.mesh import Box, aabb_box, mesh_world_aabb
 from bhop_gen.geometry.ramps import SurfRamp
 from bhop_gen.geometry.trajectory import TrajectoryParams, generate
@@ -300,17 +301,22 @@ def test_trajectory_map_platforms_only() -> None:
 
     triggers = document.entities("trigger_teleport")
     assert len(triggers) == 1
-    assert _properties(triggers[0]).get("target") == TARGET_NAME
+    assert _properties(triggers[0]).get("target") == "bh_tp_tier_0"
     children = triggers[0].get("children")
     assert isinstance(children, list) and len(children) == 1
     low, high = mesh_world_aabb(children[0])
+    # Per-tier fall volumes keep the tier footprint + margin in XY and are
+    # trimmed in Z to a free slab below the tier solids.
     assert low[0] == pytest.approx(bounds.min[0] - TELEPORT_MARGIN, abs=1e-9)
     assert low[1] == pytest.approx(bounds.min[1] - TELEPORT_MARGIN, abs=1e-9)
     assert high[0] == pytest.approx(bounds.max[0] + TELEPORT_MARGIN, abs=1e-9)
     assert high[1] == pytest.approx(bounds.max[1] + TELEPORT_MARGIN, abs=1e-9)
     lowest_top = min(platform.center[2] for platform in trajectory.platforms)
-    assert high[2] == pytest.approx(lowest_top - TRAJECTORY_TRIGGER_TOP_OFFSET, abs=1e-9)
-    assert low[2] == pytest.approx(bounds.min[2] - TRAJECTORY_BOUNDS_FLOOR_DROP, abs=1e-9)
+    lowest_bottom = min(item.min[2] for item in [p.aabb for p in trajectory.platforms] + [r.aabb for _, r in trajectory.ramps])
+    assert high[2] <= lowest_top - TRAJECTORY_TRIGGER_TOP_OFFSET + 1e-9
+    assert low[2] >= lowest_bottom - TRAJECTORY_BOUNDS_FLOOR_DROP - 1e-9
+    for aabb in [p.aabb for p in trajectory.platforms] + [r.aabb for _, r in trajectory.ramps]:
+        assert not overlap(Aabb(low, high), aabb)
 
     text = document.dump()
     validate(text)
@@ -392,6 +398,8 @@ def test_cli_gen_trajectory(tmp_path: Path) -> None:
         "12",
         "--ramp-every",
         "4",
+        "--waves",
+        "off",
         "--out",
         str(target),
     ]
@@ -409,7 +417,9 @@ def test_cli_gen_trajectory(tmp_path: Path) -> None:
     meshes = [child for child in children if isinstance(child, Element) and child.type == "CMapMesh"]
     assert len(meshes) == 12 + 2
 
-    trajectory = generate(count=12, seed=1, ramp_every=4)
+    trajectory = generate(
+        TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4, wave_len=None)
+    )
     assert [segment for segment, _ in trajectory.ramps] == [3, 7]
     for mesh, platform in zip(meshes[:12], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)

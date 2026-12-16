@@ -6,10 +6,17 @@ import argparse
 import re
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from bhop_gen.compiler.runner import DEFAULT_CS2_ROOT, CompileResult, compile_map
-from bhop_gen.geometry.trajectory import PRESETS, Difficulty, TrajectoryParams, generate
+from bhop_gen.geometry.trajectory import (
+    DEFAULT_WAVE_LEN,
+    PRESETS,
+    Difficulty,
+    TrajectoryParams,
+    generate,
+)
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import linear_map, trajectory_map
 
@@ -19,6 +26,7 @@ DEFAULT_COUNT: int = 5
 DEFAULT_SEED: int = 0
 DEFAULT_RAMP_EVERY: int | None = None
 DEFAULT_PRESET: str = "medium"
+WAVE_MODES: tuple[str, ...] = ("off", "push", "ramp")
 
 
 def resolve_ramp_every(ramp_every: int | None, preset: str = DEFAULT_PRESET) -> int:
@@ -33,17 +41,31 @@ def build_document(
     seed: int = DEFAULT_SEED,
     ramp_every: int | None = DEFAULT_RAMP_EVERY,
     preset: str = DEFAULT_PRESET,
+    waves: str | None = None,
+    ascent_height: int | float | None = None,
 ) -> MapDocument:
     """Pick the layout: the plain linear row only for the default seed without ramps.
 
     ``ramp_every=None`` takes the density from ``preset``, so the default call
-    ``build_document(count, seed)`` yields the Medium preset with ramps, while
-    ``build_document(count, seed, 0)`` keeps the rampless map.
+    ``build_document(count, seed)`` yields the Medium preset with ramps and
+    waves, while ``build_document(count, seed, 0)`` keeps the rampless map.
+    ``waves`` overrides the preset wave mode: ``"off"`` disables tiers
+    (``wave_len=None``), ``"push"``/``"ramp"`` enables them with that ascent.
     """
     every = resolve_ramp_every(ramp_every, preset)
     if seed == DEFAULT_SEED and every == 0:
         return linear_map(count)
     params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=every)
+    if waves is not None:
+        if waves not in WAVE_MODES:
+            raise ValueError(f"waves must be one of {WAVE_MODES}, got {waves!r}")
+        if waves == "off":
+            params = replace(params, wave_len=None)
+        else:
+            params = replace(params, wave_len=DEFAULT_WAVE_LEN, ascent=waves)
+    if ascent_height is not None:
+        params = replace(params, ascent_height=float(ascent_height))
+    params.validate()
     return trajectory_map(generate(params))
 
 
@@ -61,6 +83,18 @@ def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("easy", "medium", "hard"),
         default=DEFAULT_PRESET,
         help="difficulty preset (default: medium)",
+    )
+    parser.add_argument(
+        "--waves",
+        choices=WAVE_MODES,
+        default=None,
+        help="tier waves: off, or ascent kind push/ramp (default: preset = push)",
+    )
+    parser.add_argument(
+        "--ascent-height",
+        type=float,
+        default=None,
+        help="push ascent rise in units (default: preset value)",
     )
 
 
@@ -109,8 +143,12 @@ def _generate(
     seed: int = DEFAULT_SEED,
     ramp_every: int | None = DEFAULT_RAMP_EVERY,
     preset: str = DEFAULT_PRESET,
+    waves: str | None = None,
+    ascent_height: int | float | None = None,
 ) -> None:
-    text = build_document(count, seed, ramp_every, preset).dump()
+    text = build_document(
+        count, seed, ramp_every, preset, waves=waves, ascent_height=ascent_height
+    ).dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
     print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
@@ -152,6 +190,8 @@ def main(argv: list[str] | None = None) -> int:
                 getattr(args, "seed", DEFAULT_SEED),
                 getattr(args, "ramp_every", DEFAULT_RAMP_EVERY),
                 getattr(args, "preset", DEFAULT_PRESET),
+                getattr(args, "waves", None),
+                getattr(args, "ascent_height", None),
             )
         if args.command in ("compile", "all"):
             result = _compile(vmap, cs2_root)

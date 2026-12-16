@@ -107,7 +107,7 @@ def test_max_gap_for_margin_and_monotonicity() -> None:
 
 
 def test_generation_uses_gap_rule() -> None:
-    params = TrajectoryParams.for_preset("medium", count=16, seed=5, ramp_every=4)
+    params = TrajectoryParams.for_preset("medium", count=16, seed=5, ramp_every=4, wave_len=None)
     traj = generate(params)
     for segment, start in zip(traj.segments, traj.platforms):
         if segment.is_ramp:
@@ -252,7 +252,9 @@ def _min_ramps_for_streak(total: int, max_flat_streak: int) -> int:
 @pytest.mark.parametrize("count", [9, 24])
 def test_property_anti_monotony_and_geometry(preset: Difficulty, count: int) -> None:
     for seed in range(50):
-        params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+        # Stage 3.1b rules describe the single descending chain; presets now
+        # enable tier waves, so pin wave_len=None to keep testing that chain.
+        params = TrajectoryParams.for_preset(preset, count=count, seed=seed, wave_len=None)
         traj = generate(params)
         assert traj == generate(params)  # deterministic
 

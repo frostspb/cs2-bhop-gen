@@ -114,3 +114,31 @@
 - Increase the visible gaps between ordinary platforms (or shrink the base platform relative to the gap): the blocks currently read as a solid staircase instead of separate hops.
 - Increase the offset between the entry platform edge and the ramp's near end so the surf entry feels comfortable.
 - Split materials by role (`base`, `ramp`, `checkpoint`, `finish`) so surf ramps and rest platforms stand out from the plain path.
+
+## 2026-12-16 - Stage 3.1 (presets + anti-monotony), commit 0eadc13
+
+- `geometry/trajectory.py`: `Difficulty` (Easy/Medium/Hard), `PRESETS`, `TrajectoryParams.for_preset(name, **overrides)`.
+- `max_gap_for(delta_z, base_max_gap) = base * (1 + 0.18 * clamp(delta_z / 96, -1, 1))` - shorter uphill, longer downhill.
+- `ramp_entry_offset` (Easy 48 / Medium 64 / Hard 80): the ramp's near end is set back from the entry platform edge. `landing_scale` (1.5 / 1.6 / 1.75): the platform after a ramp is scaled uniformly in XY, leading edge stays at the landing point.
+- Presets: gap 160-256 / 208-336 / 256-416, drop 0-64 / 0-96 / 0-128, turn +-30 / +-45 / +-60, ramp every 5 / 4 / 3, max flat streak 4 / 3 / 3.
+- Mini-decks of 6-8 segments (short tail allowed): per-deck shuffle, seam state `(prev_is_ramp, flat_run)` carried across decks; <= 1 ramp in a row; after two same-direction turns the next turn is sampled from the opposite half of the range. `plan_segment_kinds` is a pure planner, `Segment.is_ramp`, `Trajectory.decks`.
+- CLI `--preset`; `--ramp-every` default `None` = preset density, `0` = no ramps (`resolve_ramp_every`). `build_document(count, seed)` now yields Medium + ramps; `build_document(n, 0, 0)` still yields the linear map.
+- Tests: `tests/test_presets.py`, 50-seed property pass; suite 147 -> 167.
+
+## 2026-12-16 - Stage 3.2 (multi-tier waves, checkpoints, spawns, trigger_push)
+
+### 3.2a - tiers (`geometry/trajectory.py`, `tests/test_tiers.py`)
+- `TrajectoryParams`: `wave_len` (3-5, off by default via `None`), `clearance_z=272` (256-320), `ascent="push"|"ramp"`, `ascent_height=512`, `allow_uphill`. `Tier`, `Ascent(kind, entry_segment, receiving_segment, shaft_aabb)`, `Trajectory.tiers` / `.ascents`, `Segment.is_ascent`.
+- `ascent="ramp"` is a stepped uphill run of 2-4 flat platforms (rise `ascent_ramp_rise=384`): the wedge cannot launch upward (`exit_velocity` has `vz=0`; `flight_time` discriminant `vz^2 + 2g*dz` is negative for a target above the origin).
+- Cross-tier clearance: XY-overlapping solids of different tiers are >= `clearance_z` apart in Z (deck/yaw state carried across the ascent). Waves-off output is byte-identical (golden SHA-256 anchor).
+- Vertical push geometry: receiver concentric above the entry platform, XY = max(base, shaft + 2*32); shaft 96x96 (fallback 64), Z from entry top to receiver underside; `receiver.top - entry.top == ascent_height`.
+
+### 3.2b - entities (`kv3/schema.py`, `layouts.py`, `tests/test_stage32b.py`)
+- `MapDocument.trigger_push(box, direction, speed)`: clone of the template trigger, `spawnflags 4097` (Clients | mass), drops the teleport-only keys. Grounded in `game/core/base.fgd` only - no `.vmap` sample exists in the install.
+- `push_trigger_spec`: always vertical, `PUSHDIR_UP = "90 0 0"`, `speed = ceil(sqrt(2 * 800 * (ascent_height + 64)))` = 960 for 512; raises if the shaft is not inside the receiver.
+- Checkpoints: 256x256 every 6-8 segments (seeded), platform 0 is the first; enlarged before clearance checks (`Trajectory.checkpoints`).
+- Per-tier fall teleports: thin slab per tier (`bh_tp_tier_<i>`), 16 u below the tier bottom, lowered in 8 u steps until free of solids; highest tier placed first, a lower overlapping slab must sit strictly below. Targets the tier's first checkpoint; destination faces the leaving heading. Waves-off -> a single `bh_tp_tier_0`.
+- Spawns: 6-8 `info_player_terrorist` on a 3-column grid, 80 u spacing, 64 u margin; platform 0 enlarged to fit.
+- CLI `--waves off|push|ramp`, `--ascent-height`; presets enable waves, checkpoints and spawns.
+- `bhop_test_v4` (medium, seed 3, count 24): 23 compiled / 0 failed, 5 push triggers (`"90 0 0"`, `960`). In-engine behaviour of `trigger_push` (set vs add velocity, landing on the receiver) and of the tier slabs pending a playtest.
+- Suite 213 green.

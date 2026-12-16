@@ -1,11 +1,41 @@
+"""Seeded platform-chain trajectory generator.
+
+Tier waves (Stage 3.2a)
+-----------------------
+When ``TrajectoryParams.wave_len`` is enabled the map is a sequence of tiers:
+every complete tier descends for ``wave_len`` ordinary segments and then raises
+the player back to the next tier height with an :class:`Ascent`.
+
+* ``ascent="push"`` reserves a vertical shaft centred over the entry
+  platform; the receiving platform is placed directly above it, enlarged so
+  the shaft footprint keeps ``ASCENT_RECEIVER_MARGIN`` on every side.  The
+  shaft AABB (entry top to receiver bottom) is reported in :class:`Ascent` so
+  Stage 3.2b can fill it with a ``trigger_push`` without recomputing it.
+* ``ascent="ramp"`` is a *stepped* uphill ramp: 2-4 ordinary platforms climbed
+  with negative-drop hops; the first step makes a real yaw turn.
+
+Why a wedge surf ramp cannot be used uphill: ``SurfRamp.exit_velocity`` always
+returns a horizontal velocity (``vz == 0``) and ``ramps.flight_time`` solves
+``vz^2 + 2 g (z0 - target_z)``; for a target above the launch point the
+discriminant is negative, so the ballistic model has no real solution. A
+45-55 degree wedge therefore cannot deliver an upward exit under the current
+model, and the uphill ascent is modelled as flat uphill hops instead of faking
+a vertical launch.
+
+With ``wave_len`` disabled (``None`` or ``(0, 0)``) generation follows the
+original single descending chain and consumes the RNG in exactly the same
+order.
+"""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import lru_cache
 from math import ceil, cos, radians, sin, tan
 from typing import TYPE_CHECKING, Tuple
 
-from .aabb import Aabb, Vec2, Vec3, min_clearance, overlap
+from .aabb import Aabb, Vec2, Vec3, min_clearance, overlap, overlap_mask, separation
 import math
 import random
 
@@ -56,6 +86,108 @@ GAP_REFERENCE_DROP: float = 96.0
 DECK_MIN: int = 6
 DECK_MAX: int = 8
 
+#: Tier-wave defaults (Stage 3.2a). ``wave_len`` defaults to off (``None``) so
+#: existing callers keep the single descending chain; pass ``DEFAULT_WAVE_LEN``
+#: (or any range inside 3..5) to enable waves.
+DEFAULT_WAVE_LEN: Tuple[int, int] = (3, 5)
+ASCENT_KINDS: Tuple[str, ...] = ("push", "ramp")
+CLEARANCE_Z_MIN: float = 256.0
+CLEARANCE_Z_MAX: float = 320.0
+DEFAULT_CLEARANCE_Z: float = 272.0
+DEFAULT_ASCENT_HEIGHT: float = 512.0
+DEFAULT_ASCENT_OFFSET: float = 128.0  # kept for parameter compatibility; vertical push ignores it
+DEFAULT_ASCENT_RAMP_RISE: float = 384.0
+ASCENT_RAMP_MIN_RISE: float = 256.0
+ASCENT_RAMP_STEPS: Tuple[int, int] = (2, 4)
+
+#: Vertical push shaft (Stage 3.2a fix).  The shaft is centred over the entry
+#: platform, the receiver is centred directly above it, and the receiver XY
+#: footprint covers the shaft plus ``ASCENT_RECEIVER_MARGIN`` on every side.
+ASCENT_RECEIVER_MARGIN: float = 32.0
+ASCENT_SHAFT_SIZE: float = 96.0
+ASCENT_SHAFT_MIN_SIZE: float = 64.0
+TURN_EPS: float = 1e-6
+CLEARANCE_Z_EPS: float = 1e-6
+
+#: Rest checkpoint platform minimum XY footprint (Stage 3.2b).  A checkpoint
+#: landing is enlarged to at least this size, never shrunk: the final size is
+#: the per-axis max of the base/landing size and this pair.
+CHECKPOINT_SIZE: Tuple[float, float] = (256.0, 256.0)
+
+#: Multiplayer spawn grid on platform 0: points are ``SPAWN_SPACING`` apart in
+#: rows of at most ``SPAWN_COLUMNS``; the platform keeps ``SPAWN_MARGIN`` on
+#: every side (enlarged before candidate placement so clearance stays valid).
+SPAWN_SPACING: float = 80.0
+SPAWN_MARGIN: float = 64.0
+SPAWN_COLUMNS: int = 3
+
+
+def spawn_grid_offsets(count: int) -> Tuple[Tuple[float, float], ...]:
+    """Centred XY offsets of ``count`` spawns on a ``SPAWN_COLUMNS``-wide grid."""
+    if count < 1:
+        raise ValueError(f"spawn count must be >= 1, got {count!r}")
+    rows = (count + SPAWN_COLUMNS - 1) // SPAWN_COLUMNS
+    offsets: list[Tuple[float, float]] = []
+    remaining = count
+    for row in range(rows):
+        in_row = min(SPAWN_COLUMNS, remaining)
+        remaining -= in_row
+        y = (row - (rows - 1) / 2.0) * SPAWN_SPACING
+        for col in range(in_row):
+            x = (col - (in_row - 1) / 2.0) * SPAWN_SPACING
+            offsets.append((x, y))
+    return tuple(offsets)
+
+
+def spawn_footprint(count: int) -> Tuple[float, float]:
+    """Minimum platform-0 XY size that keeps ``SPAWN_MARGIN`` around the spawn grid."""
+    offsets = spawn_grid_offsets(count)
+    width = max(abs(x) for x, _ in offsets) * 2.0 + 2.0 * SPAWN_MARGIN
+    height = max(abs(y) for _, y in offsets) * 2.0 + 2.0 * SPAWN_MARGIN
+    return (width, height)
+
+
+def _draw_spawn_count(params: "TrajectoryParams", rng: random.Random) -> int:
+    """Resolve ``spawn_count`` (drawing once from ``rng`` only for a range)."""
+    value = params.spawn_count
+    if value is None:
+        return 1
+    if isinstance(value, int):
+        return value
+    return rng.randint(int(value[0]), int(value[1]))
+
+
+def _plan_checkpoints(params: "TrajectoryParams", rng: random.Random) -> Tuple[int, ...]:
+    """Checkpoint platform indices: platform 0 plus one every random 6..8 segments."""
+    indices = [0]
+    if params.checkpoint_every is None:
+        return tuple(indices)
+    low, high = params.checkpoint_every
+    position = 0
+    while True:
+        position += rng.randint(int(low), int(high))
+        if position >= params.count:
+            break
+        indices.append(position)
+    return tuple(indices)
+
+
+def _landing_size(
+    params: "TrajectoryParams",
+    platform_index: int,
+    checkpoints: Tuple[int, ...],
+    base_size: Vec3 | None = None,
+) -> Vec3:
+    """Platform size for ``platform_index``, applying the checkpoint floor."""
+    size = params.platform_size if base_size is None else base_size
+    if params.checkpoint_every is not None and platform_index in checkpoints:
+        return (
+            max(size[0], CHECKPOINT_SIZE[0]),
+            max(size[1], CHECKPOINT_SIZE[1]),
+            size[2],
+        )
+    return size
+
 
 class Difficulty(str, Enum):
     EASY = "easy"
@@ -82,6 +214,10 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "ramp_entry_speed": 380.0,
         "ramp_entry_offset": 48.0,
         "landing_scale": 1.5,
+        "wave_len": (3, 5),
+        "checkpoint_every": (6, 8),
+        "spawn_count": (6, 8),
+        "ascent": "push",
     },
     Difficulty.MEDIUM: {
         "gap": (208.0, 336.0),
@@ -95,6 +231,10 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "ramp_entry_speed": 380.0,
         "ramp_entry_offset": 64.0,
         "landing_scale": 1.6,
+        "wave_len": (3, 5),
+        "checkpoint_every": (6, 8),
+        "spawn_count": (6, 8),
+        "ascent": "push",
     },
     Difficulty.HARD: {
         "gap": (256.0, 416.0),
@@ -108,6 +248,10 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "ramp_entry_speed": 400.0,
         "ramp_entry_offset": 80.0,
         "landing_scale": 1.75,
+        "wave_len": (3, 5),
+        "checkpoint_every": (6, 8),
+        "spawn_count": (6, 8),
+        "ascent": "push",
     },
 }
 
@@ -329,6 +473,24 @@ class TrajectoryParams:
     ramp_entry_offset: float = 64.0  # gap between entry edge and ramp near end
     landing_scale: float = 1.6       # landing platform XY scale after a ramp
     max_flat_streak: int = 3         # max consecutive flat jumps while ramps are on
+    wave_len: Tuple[int, int] | None = None  # (3, 5) enables tiers; None/(0, 0) = off
+    clearance_z: float = DEFAULT_CLEARANCE_Z  # vertical separation between tiers
+    ascent: str = "push"             # "push" (reserved shaft) or "ramp" (stepped uphill)
+    ascent_height: float = DEFAULT_ASCENT_HEIGHT
+    ascent_offset: float = DEFAULT_ASCENT_OFFSET
+    ascent_ramp_rise: float = DEFAULT_ASCENT_RAMP_RISE
+    allow_uphill: bool = False       # allow a negative drop range (uphill flat hops)
+    checkpoint_every: Tuple[int, int] | None = None  # (6, 8) enables rest checkpoints
+    spawn_count: Tuple[int, int] | int | None = None  # (6, 8) enables the spawn grid
+
+    @property
+    def waves_enabled(self) -> bool:
+        """True when ``wave_len`` selects tier waves (not ``None`` / ``0`` / ``(0, 0)``)."""
+        if self.wave_len is None:
+            return False
+        if isinstance(self.wave_len, (int, float)):
+            return self.wave_len != 0
+        return tuple(self.wave_len) != (0, 0)
 
     @classmethod
     def for_preset(cls, name: str | Difficulty = Difficulty.MEDIUM, **overrides) -> "TrajectoryParams":
@@ -350,8 +512,8 @@ class TrajectoryParams:
             raise ValueError("gap low value must not exceed high value")
         if self.drop[0] > self.drop[1]:
             raise ValueError("drop low value must not exceed high value")
-        if self.drop[0] < 0:
-            raise ValueError("drop must be >= 0")
+        if self.drop[0] < 0 and not self.allow_uphill:
+            raise ValueError("drop must be >= 0 unless allow_uphill is enabled")
         if self.turn[0] > self.turn[1]:
             raise ValueError("turn low value must not exceed high value")
         if self.clearance < 0:
@@ -370,6 +532,51 @@ class TrajectoryParams:
             raise ValueError("landing_scale must be >= 1")
         if self.max_flat_streak < 1:
             raise ValueError("max_flat_streak must be >= 1")
+        if self.wave_len is not None:
+            if isinstance(self.wave_len, (int, float)):
+                if self.wave_len != 0:
+                    raise ValueError("wave_len must be None, 0, or a (low, high) pair within 3..5")
+            else:
+                if len(self.wave_len) != 2:
+                    raise ValueError("wave_len must be a (low, high) pair or None")
+                wl_lo, wl_hi = self.wave_len
+                if (wl_lo, wl_hi) != (0, 0) and not (3 <= wl_lo <= wl_hi <= 5):
+                    raise ValueError("wave_len values must be within 3..5")
+        if not CLEARANCE_Z_MIN <= self.clearance_z <= CLEARANCE_Z_MAX:
+            raise ValueError(f"clearance_z must be within {CLEARANCE_Z_MIN}..{CLEARANCE_Z_MAX}")
+        if self.ascent not in ASCENT_KINDS:
+            raise ValueError(f"ascent must be one of {ASCENT_KINDS}, got {self.ascent!r}")
+        if self.ascent_height <= 0:
+            raise ValueError("ascent_height must be > 0")
+        if self.ascent_offset <= 0:
+            raise ValueError("ascent_offset must be > 0")
+        if self.ascent_ramp_rise < ASCENT_RAMP_MIN_RISE:
+            raise ValueError(f"ascent_ramp_rise must be >= {ASCENT_RAMP_MIN_RISE}")
+        if self.checkpoint_every is not None:
+            if (
+                len(self.checkpoint_every) != 2
+                or int(self.checkpoint_every[0]) < 1
+                or int(self.checkpoint_every[0]) > int(self.checkpoint_every[1])
+            ):
+                raise ValueError("checkpoint_every must be None or a positive (low, high) pair")
+        if self.spawn_count is not None:
+            if isinstance(self.spawn_count, bool):
+                raise ValueError("spawn_count must be None, an int >= 1 or a (low, high) pair")
+            if isinstance(self.spawn_count, int):
+                if self.spawn_count < 1:
+                    raise ValueError("spawn_count must be >= 1")
+            elif (
+                len(self.spawn_count) != 2
+                or int(self.spawn_count[0]) < 1
+                or int(self.spawn_count[0]) > int(self.spawn_count[1])
+            ):
+                raise ValueError("spawn_count must be a positive (low, high) pair")
+        if self.waves_enabled:
+            if self.ascent == "ramp":
+                if self.max_flat_streak < ASCENT_RAMP_STEPS[0]:
+                    raise ValueError("ramp ascent needs max_flat_streak >= 2")
+                if not (self.turn[0] <= -TURN_EPS or self.turn[1] >= TURN_EPS):
+                    raise ValueError("ramp ascent needs a nonzero turn range")
         if self.ramp_every >= 1:
             from .ramps import SLOPE_MAX, SLOPE_MIN
 
@@ -402,6 +609,41 @@ class Segment:
     drop: float
     turn: float
     is_ramp: bool = False
+    is_ascent: bool = False
+
+
+@dataclass(frozen=True)
+class Ascent:
+    """One tier-to-tier transition.
+
+    ``entry_segment`` is the first segment of the ascent (for ``push`` it is
+    the only one, the entry-to-receiving hop) and ``receiving_segment`` is the
+    last segment ending on the receiving platform. ``shaft_aabb`` is the
+    reserved vertical trigger-push shaft for ``kind == "push"`` and ``None``
+    for the stepped ``"ramp"`` ascent.
+    """
+
+    kind: str
+    entry_segment: int
+    receiving_segment: int
+    shaft_aabb: Aabb | None = None
+
+
+@dataclass(frozen=True)
+class Tier:
+    """A wave tier: its contiguous segment indices and owned platform indices.
+
+    Platform ownership is disjoint: the first tier includes platform ``0``;
+    every tier owns the landing platform of each of its own segments (so the
+    receiving platform of tier ``t`` is the start platform of tier ``t + 1``
+    but belongs to tier ``t``). ``ascent`` is ``None`` only for a trailing
+    partial descent tail that cannot fit a full tier.
+    """
+
+    index: int
+    segments: Tuple[int, ...]
+    platforms: Tuple[int, ...]
+    ascent: Ascent | None = None
 
 
 @dataclass(frozen=True)
@@ -413,11 +655,605 @@ class Trajectory:
     bounds: Aabb
     ramps: Tuple[Tuple[int, "SurfRamp"], ...] = ()
     decks: Tuple[Tuple[int, ...], ...] = ()
+    tiers: Tuple[Tier, ...] = ()
+    checkpoints: Tuple[int, ...] = ()
+    spawn_count: int = 1
+
+    @property
+    def ascents(self) -> Tuple[Ascent, ...]:
+        """All tier ascents in order (tiers without an ascent are skipped)."""
+        return tuple(tier.ascent for tier in self.tiers if tier.ascent is not None)
 
 
 class TrajectoryError(ValueError):
     """Raised when trajectory generation fails due to too many restarts."""
     pass
+
+
+def _sample_turn(
+    rng: random.Random,
+    params: TrajectoryParams,
+    forced_flip: bool,
+    yaw_sign: int,
+    nonzero: bool = False,
+) -> float:
+    """Draw a turn within ``params.turn`` (optionally excluding zero)."""
+    low, high = params.turn
+    if forced_flip and yaw_sign > 0 and low <= -TURN_EPS:
+        lo, hi = low, 0.0
+        if nonzero:
+            hi = min(hi, -TURN_EPS)
+        return rng.uniform(lo, hi)
+    if forced_flip and yaw_sign < 0 and high >= TURN_EPS:
+        lo, hi = 0.0, high
+        if nonzero:
+            lo = max(lo, TURN_EPS)
+        return rng.uniform(lo, hi)
+    if not nonzero:
+        return rng.uniform(low, high)
+    pos_ok = high >= TURN_EPS
+    neg_ok = low <= -TURN_EPS
+    if pos_ok and neg_ok:
+        if rng.random() < 0.5:
+            return rng.uniform(max(low, TURN_EPS), high)
+        return rng.uniform(low, min(high, -TURN_EPS))
+    if pos_ok:
+        return rng.uniform(max(low, TURN_EPS), high)
+    if neg_ok:
+        return rng.uniform(low, min(high, -TURN_EPS))
+    raise ValueError("turn range has no nonzero turn")
+
+
+def _xy_overlap(a: Aabb, b: Aabb) -> bool:
+    mask = overlap_mask(a, b)
+    return mask[0] and mask[1]
+
+
+def _cross_tier_ok(
+    candidate: Aabb,
+    tier: int,
+    chain: list[Platform],
+    platform_tiers: list[int],
+    ramp_entries: list[tuple[int, "SurfRamp", int]],
+    clearance_z: float,
+) -> bool:
+    """Reject an item overlapping in XY with another tier closer than ``clearance_z``."""
+    for platform, platform_tier in zip(chain, platform_tiers):
+        if platform_tier == tier or not _xy_overlap(candidate, platform.aabb):
+            continue
+        if separation(candidate, platform.aabb)[2] < clearance_z + CLEARANCE_Z_EPS:
+            return False
+    for _, ramp, ramp_tier in ramp_entries:
+        if ramp_tier == tier or not _xy_overlap(candidate, ramp.aabb):
+            continue
+        if separation(candidate, ramp.aabb)[2] < clearance_z + CLEARANCE_Z_EPS:
+            return False
+    return True
+
+
+@dataclass(frozen=True)
+class _SegSpec:
+    tier: int
+    descent: bool
+    ascent_kind: str | None = None
+    step: int = 0
+    steps: int = 0
+    drop: float | None = None
+
+
+@dataclass(frozen=True)
+class _TierPlan:
+    descent: int
+    ascent_kind: str | None
+    steps: int
+
+
+def _ramp_step_bounds(params: TrajectoryParams) -> tuple[int, int]:
+    if params.ascent == "push":
+        return (1, 1)
+    return (ASCENT_RAMP_STEPS[0], min(ASCENT_RAMP_STEPS[1], params.max_flat_streak))
+
+
+def _plan_wave_tiers(
+    total_segments: int, params: TrajectoryParams, rng: random.Random
+) -> list[_TierPlan]:
+    """Split ``total_segments`` into tier plans (full tiers first, optional tail)."""
+    if total_segments <= 0:
+        return []
+    lo, hi = params.wave_len  # validated pair when waves are enabled
+    steps_lo, steps_hi = _ramp_step_bounds(params)
+    sizes = sorted({w + s for w in range(lo, hi + 1) for s in range(steps_lo, steps_hi + 1)})
+    min_size = min(sizes)
+
+    @lru_cache(maxsize=None)
+    def can(rem: int) -> bool:
+        if rem == 0:
+            return True
+        if rem < 0:
+            return False
+        return any(rem >= size and can(rem - size) for size in sizes)
+
+    partial = 0
+    if not can(total_segments):
+        partial = next(
+            (p for p in range(1, min_size) if total_segments >= p and can(total_segments - p)),
+            total_segments,
+        )
+    rem = total_segments - partial
+    plans: list[_TierPlan] = []
+    while rem > 0:
+        choices = [
+            (w, s)
+            for w in range(lo, hi + 1)
+            for s in range(steps_lo, steps_hi + 1)
+            if w + s <= rem and can(rem - (w + s))
+        ]
+        choices.sort()
+        w, s = rng.choice(choices)
+        plans.append(_TierPlan(w, params.ascent, s))
+        rem -= w + s
+    if partial > 0:
+        plans.append(_TierPlan(partial, None, 0))
+    return plans
+
+
+def _flatten_tier_plan(
+    plans: list[_TierPlan], params: TrajectoryParams
+) -> tuple[tuple[_SegSpec, ...], tuple[tuple[int, ...], ...]]:
+    specs: list[_SegSpec] = []
+    tier_segments: list[tuple[int, ...]] = []
+    index = 0
+    for tier_index, plan in enumerate(plans):
+        segments: list[int] = []
+        for _ in range(plan.descent):
+            specs.append(_SegSpec(tier_index, True))
+            segments.append(index)
+            index += 1
+        if plan.ascent_kind is not None:
+            if plan.ascent_kind == "push":
+                step_drop = -params.ascent_height
+            else:
+                step_drop = -params.ascent_ramp_rise / plan.steps
+            for step in range(plan.steps):
+                specs.append(
+                    _SegSpec(
+                        tier_index,
+                        False,
+                        plan.ascent_kind,
+                        step,
+                        plan.steps,
+                        step_drop,
+                    )
+                )
+                segments.append(index)
+                index += 1
+        tier_segments.append(tuple(segments))
+    return tuple(specs), tuple(tier_segments)
+
+
+def _plan_wave_kinds(
+    total: int,
+    params: TrajectoryParams,
+    specs: tuple[_SegSpec, ...],
+    rng: random.Random,
+) -> tuple[tuple[bool, ...], tuple[tuple[int, ...], ...]]:
+    """Plan surf-ramp/flat kinds across all segments, forcing ascents flat."""
+    if total <= 0:
+        return (), ()
+    decks: list[tuple[int, ...]] = []
+    covered = 0
+    remaining = total
+    while remaining > 0:
+        length = min(rng.randint(DECK_MIN, DECK_MAX), remaining)
+        decks.append(tuple(range(covered, covered + length)))
+        covered += length
+        remaining -= length
+    if params.ramp_every == 0:
+        return tuple(False for _ in range(total)), tuple(decks)
+
+    forced_flat = tuple(not spec.descent for spec in specs)
+    max_flat = params.max_flat_streak
+    ramp_every = params.ramp_every
+
+    @lru_cache(maxsize=None)
+    def ramp_range(pos: int, prev_is_ramp: bool, flat_run: int) -> tuple[int, int] | None:
+        if pos == total:
+            return (0, 0)
+        options: list[tuple[int, int]] = []
+        if forced_flat[pos]:
+            if flat_run + 1 <= max_flat:
+                res = ramp_range(pos + 1, False, flat_run + 1)
+                if res is not None:
+                    options.append(res)
+        else:
+            if flat_run + 1 <= max_flat:
+                res = ramp_range(pos + 1, False, flat_run + 1)
+                if res is not None:
+                    options.append(res)
+            if not prev_is_ramp:
+                res = ramp_range(pos + 1, True, 0)
+                if res is not None:
+                    options.append((res[0] + 1, res[1] + 1))
+        if not options:
+            return None
+        return (min(o[0] for o in options), max(o[1] for o in options))
+
+    initial = ramp_range(0, False, 0)
+    if initial is None:
+        raise ValueError("cannot satisfy streak rules for the wave plan")
+    by_density = total // ramp_every
+    target = min(max(by_density, initial[0]), initial[1])
+
+    @lru_cache(maxsize=None)
+    def feasible(pos: int, prev_is_ramp: bool, flat_run: int, left: int) -> bool:
+        if left < 0:
+            return False
+        if pos == total:
+            return left == 0
+        if forced_flat[pos]:
+            return flat_run + 1 <= max_flat and feasible(pos + 1, False, flat_run + 1, left)
+        if flat_run + 1 <= max_flat and feasible(pos + 1, False, flat_run + 1, left):
+            return True
+        return (not prev_is_ramp) and feasible(pos + 1, True, 0, left - 1)
+
+    kinds: list[bool] = []
+    prev_is_ramp = False
+    flat_run = 0
+    left = target
+    for pos in range(total):
+        options: list[bool] = []
+        if (
+            not forced_flat[pos]
+            and not prev_is_ramp
+            and left > 0
+            and feasible(pos + 1, True, 0, left - 1)
+        ):
+            options.append(True)
+        if flat_run + 1 <= max_flat and feasible(pos + 1, False, flat_run + 1, left):
+            options.append(False)
+        if not options:
+            raise ValueError("cannot satisfy streak rules for the wave plan")
+        kind = rng.choice(options)
+        kinds.append(kind)
+        if kind:
+            prev_is_ramp, flat_run, left = True, 0, left - 1
+        else:
+            prev_is_ramp, flat_run = False, flat_run + 1
+    return tuple(kinds), tuple(decks)
+
+
+def _generate_waves(
+    params: TrajectoryParams,
+    rng: random.Random,
+    spawn_count: int = 1,
+    checkpoints: Tuple[int, ...] = (0,),
+) -> Trajectory:
+    from .ramps import SurfRamp, landing_point  # ramps imports this module: keep this local
+
+    size = params.platform_size
+    start_size = _landing_size(params, 0, checkpoints, base_size=size)
+    if params.spawn_count is not None:
+        spawn_x, spawn_y = spawn_footprint(spawn_count)
+        start_size = (
+            max(start_size[0], spawn_x),
+            max(start_size[1], spawn_y),
+            start_size[2],
+        )
+    ramp_height = params.ramp_base_width * tan(radians(params.ramp_slope))
+    landing_size: Vec3 = (
+        size[0] * params.landing_scale,
+        size[1] * params.landing_scale,
+        size[2],
+    )
+    total_segments = params.count - 1
+    plans = _plan_wave_tiers(total_segments, params, rng)
+    specs, tier_segments = _flatten_tier_plan(plans, params)
+    kinds, decks = _plan_wave_kinds(total_segments, params, specs, rng)
+
+    restarts = 0
+    while True:
+        first = Platform(
+            index=0,
+            center=(0.0, 0.0, 0.0),
+            size=start_size,
+            heading=0.0,
+            aabb=Aabb.from_center_size((0.0, 0.0, -start_size[2] / 2), start_size),
+        )
+        chain: list[Platform] = [first]
+        headings: list[float] = [0.0]
+        segments: list[Segment] = []
+        ramps: list[tuple[int, SurfRamp]] = []
+        ramp_entries: list[tuple[int, SurfRamp, int]] = []
+        platform_tiers: list[int] = [0]
+        shafts: list[tuple[int, Aabb]] = []
+        yaw_sign = 0
+        yaw_run = 0
+        failed = False
+
+        for seg_index in range(total_segments):
+            spec = specs[seg_index]
+            rides_ramp = spec.descent and kinds[seg_index]
+            placed = False
+            for _ in range(params.max_attempts):
+                if spec.descent:
+                    drop_lo = max(params.drop[0], 0.0) if rides_ramp else params.drop[0]
+                    drop = rng.uniform(drop_lo, params.drop[1])
+                    forced_flip = yaw_run >= 2 and yaw_sign != 0
+                    turn = _sample_turn(rng, params, forced_flip, yaw_sign)
+                    if rides_ramp:
+                        gap = 0.0
+                    else:
+                        allowed_max_gap = max_gap_for(drop, params.gap[1])
+                        if allowed_max_gap < params.gap[0]:
+                            continue
+                        gap = rng.uniform(params.gap[0], allowed_max_gap)
+                else:
+                    drop = float(spec.drop)
+                    forced_flip = yaw_run >= 2 and yaw_sign != 0
+                    if spec.ascent_kind == "push":
+                        turn = _sample_turn(rng, params, forced_flip, yaw_sign)
+                        gap = 0.0
+                    else:
+                        if spec.step == 0:
+                            turn = _sample_turn(
+                                rng, params, forced_flip, yaw_sign, nonzero=True
+                            )
+                        else:
+                            turn = 0.0
+                        allowed_max_gap = max_gap_for(drop, params.gap[1])
+                        if allowed_max_gap < params.gap[0]:
+                            continue
+                        gap = rng.uniform(params.gap[0], allowed_max_gap)
+
+                heading = wrap_angle(headings[-1] + turn)
+                d = unit_direction(heading)
+                prev = chain[-1]
+                prev_half: Vec2 = (prev.size[0] / 2, prev.size[1] / 2)
+                exit_dist = ray_exit(prev_half, d)
+                earlier_platforms = [p.aabb for p in chain[:-1]]
+                earlier_ramps = [ramp.aabb for _, ramp in ramps]
+
+                candidate_ramp = None
+                if rides_ramp:
+                    bx, by = -d[1], d[0]
+                    offset = exit_dist + params.ramp_entry_offset + params.ramp_length / 2
+                    ramp = SurfRamp(
+                        center=(
+                            prev.center[0] + d[0] * offset + bx * params.ramp_base_width / 2,
+                            prev.center[1] + d[1] * offset + by * params.ramp_base_width / 2,
+                            prev.center[2] - ramp_height / 2,
+                        ),
+                        length=params.ramp_length,
+                        base_width=params.ramp_base_width,
+                        slope_deg=params.ramp_slope,
+                        heading=heading,
+                        side=1,
+                    )
+                    if overlap(ramp.aabb, prev.aabb):
+                        continue
+                    if earlier_platforms and min_clearance(ramp.aabb, earlier_platforms) < params.clearance:
+                        continue
+                    if earlier_ramps and min_clearance(ramp.aabb, earlier_ramps) < params.clearance:
+                        continue
+                    if not _cross_tier_ok(
+                        ramp.aabb,
+                        spec.tier,
+                        chain,
+                        platform_tiers,
+                        ramp_entries,
+                        params.clearance_z,
+                    ):
+                        continue
+                    if any(overlap(ramp.aabb, shaft) for _, shaft in shafts):
+                        continue
+                    exit_x, exit_y, _ = ramp.exit_point()
+                    landing = landing_point(
+                        (exit_x, exit_y, prev.center[2]),
+                        ramp.exit_velocity(params.ramp_entry_speed),
+                        target_z=prev.center[2] - drop,
+                    )
+                    candidate_ramp = ramp
+                    candidate_size: Vec3 = _landing_size(
+                        params, seg_index + 1, checkpoints, base_size=landing_size
+                    )
+                    landing_half: Vec2 = (candidate_size[0] / 2, candidate_size[1] / 2)
+                    landing_exit = ray_exit(landing_half, d)
+                    center = (
+                        landing[0] + d[0] * landing_exit,
+                        landing[1] + d[1] * landing_exit,
+                        prev.center[2] - drop,
+                    )
+                    gap = 0.0
+                else:
+                    dist = 2 * exit_dist + gap
+                    center = (
+                        prev.center[0] + d[0] * dist,
+                        prev.center[1] + d[1] * dist,
+                        prev.center[2] - drop,
+                    )
+                    candidate_size = _landing_size(
+                        params, seg_index + 1, checkpoints, base_size=size
+                    )
+
+                if spec.ascent_kind == "push":
+                    # Vertical ascent: the receiver is centred directly above the
+                    # entry platform and sized so the centred shaft footprint keeps
+                    # ASCENT_RECEIVER_MARGIN on every side.  Prefer a 96 u shaft and
+                    # fall back to the 64 u minimum when clearance requires it.
+                    base_receiver_size = _landing_size(
+                        params, seg_index + 1, checkpoints, base_size=size
+                    )
+                    options: list[tuple[Platform, Aabb | None]] = []
+                    for shaft_size in (ASCENT_SHAFT_SIZE, ASCENT_SHAFT_MIN_SIZE):
+                        extent = shaft_size + 2.0 * ASCENT_RECEIVER_MARGIN
+                        receiver_size = (
+                            max(base_receiver_size[0], extent),
+                            max(base_receiver_size[1], extent),
+                            base_receiver_size[2],
+                        )
+                        receiver_center = (
+                            prev.center[0],
+                            prev.center[1],
+                            prev.center[2] - drop,
+                        )
+                        shaft_height = (
+                            receiver_center[2] - receiver_size[2] - prev.center[2]
+                        )
+                        if shaft_height <= 0:
+                            continue
+                        receiver = Platform(
+                            index=seg_index + 1,
+                            center=receiver_center,
+                            size=receiver_size,
+                            heading=heading,
+                            aabb=Aabb.from_center_size(
+                                (
+                                    receiver_center[0],
+                                    receiver_center[1],
+                                    receiver_center[2] - receiver_size[2] / 2,
+                                ),
+                                receiver_size,
+                            ),
+                        )
+                        shaft = Aabb.from_center_size(
+                            (
+                                receiver_center[0],
+                                receiver_center[1],
+                                prev.center[2] + shaft_height / 2.0,
+                            ),
+                            (shaft_size, shaft_size, shaft_height),
+                        )
+                        options.append((receiver, shaft))
+                else:
+                    candidate = Platform(
+                        index=seg_index + 1,
+                        center=center,
+                        size=candidate_size,
+                        heading=heading,
+                        aabb=Aabb.from_center_size(
+                            (center[0], center[1], center[2] - candidate_size[2] / 2),
+                            candidate_size,
+                        ),
+                    )
+                    options = [(candidate, None)]
+
+                chosen: tuple[Platform, Aabb | None] | None = None
+                for candidate, shaft in options:
+                    if earlier_platforms and min_clearance(candidate.aabb, earlier_platforms) < params.clearance:
+                        continue
+                    if earlier_ramps and min_clearance(candidate.aabb, earlier_ramps) < params.clearance:
+                        continue
+                    if candidate_ramp is not None and overlap(candidate.aabb, candidate_ramp.aabb):
+                        continue
+                    if not _cross_tier_ok(
+                        candidate.aabb,
+                        spec.tier,
+                        chain,
+                        platform_tiers,
+                        ramp_entries,
+                        params.clearance_z,
+                    ):
+                        continue
+                    if any(overlap(candidate.aabb, other) for _, other in shafts):
+                        continue
+                    if shaft is not None:
+                        if any(overlap(shaft, p.aabb) for p in chain):
+                            continue
+                        if overlap(shaft, candidate.aabb):
+                            continue
+                        if any(overlap(shaft, ramp.aabb) for _, ramp in ramps):
+                            continue
+                        if candidate_ramp is not None and overlap(shaft, candidate_ramp.aabb):
+                            continue
+                        if any(overlap(shaft, other) for _, other in shafts):
+                            continue
+                    chosen = (candidate, shaft)
+                    break
+                if chosen is None:
+                    continue
+                candidate, shaft = chosen
+
+                chain.append(candidate)
+                platform_tiers.append(spec.tier)
+                segments.append(
+                    Segment(
+                        seg_index,
+                        seg_index + 1,
+                        gap,
+                        drop,
+                        turn,
+                        rides_ramp,
+                        not spec.descent,
+                    )
+                )
+                if candidate_ramp is not None:
+                    ramps.append((seg_index, candidate_ramp))
+                    ramp_entries.append((seg_index, candidate_ramp, spec.tier))
+                if shaft is not None:
+                    shafts.append((seg_index, shaft))
+                headings.append(heading)
+                sign = (turn > 0) - (turn < 0)
+                if sign == 0:
+                    yaw_sign, yaw_run = 0, 0
+                elif sign == yaw_sign:
+                    yaw_run += 1
+                else:
+                    yaw_sign, yaw_run = sign, 1
+                placed = True
+                break
+
+            if not placed:
+                failed = True
+                break
+
+        if not failed:
+            break
+        if restarts >= params.max_restarts:
+            raise TrajectoryError(f"no valid chain after {restarts} restarts: {params!r}")
+        restarts += 1
+
+    last = len(chain) - 1
+    platforms = tuple(
+        Platform(index, p.center, p.size, headings[-1] if index == last else headings[index + 1], p.aabb)
+        for index, p in enumerate(chain)
+    )
+
+    tiers: list[Tier] = []
+    shaft_by_segment = dict(shafts)
+    for tier_index, plan in enumerate(plans):
+        segs = tier_segments[tier_index]
+        owned = [i + 1 for i in segs]
+        if tier_index == 0:
+            owned = [0] + owned
+        ascent = None
+        if plan.ascent_kind == "push":
+            push_segment = segs[-1]
+            ascent = Ascent("push", push_segment, push_segment, shaft_by_segment[push_segment])
+        elif plan.ascent_kind == "ramp":
+            ascent = Ascent("ramp", segs[-plan.steps], segs[-1], None)
+        tiers.append(Tier(tier_index, tuple(segs), tuple(owned), ascent))
+    if not tiers:
+        tiers.append(Tier(0, (), (0,), None))
+
+    bounds = platforms[0].aabb
+    for platform in platforms[1:]:
+        bounds = bounds.union(platform.aabb)
+    for _, ramp in ramps:
+        bounds = bounds.union(ramp.aabb)
+    for _, shaft in shafts:
+        bounds = bounds.union(shaft)
+    return Trajectory(
+        params,
+        platforms,
+        tuple(segments),
+        restarts,
+        bounds,
+        tuple(ramps),
+        decks,
+        tuple(tiers),
+        checkpoints,
+        spawn_count,
+    )
 
 
 def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
@@ -440,7 +1276,19 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
     from .ramps import SurfRamp, landing_point  # ramps imports this module: keep this local
 
     rng = random.Random(params.seed)  # restarts keep consuming this stream
+    spawn_count = _draw_spawn_count(params, rng)
+    checkpoints = _plan_checkpoints(params, rng)
+    if params.waves_enabled:
+        return _generate_waves(params, rng, spawn_count, checkpoints)
     size = params.platform_size
+    start_size = _landing_size(params, 0, checkpoints, base_size=size)
+    if params.spawn_count is not None:
+        spawn_x, spawn_y = spawn_footprint(spawn_count)
+        start_size = (
+            max(start_size[0], spawn_x),
+            max(start_size[1], spawn_y),
+            start_size[2],
+        )
     restarts = 0
     ramp_height = params.ramp_base_width * tan(radians(params.ramp_slope))
     landing_size: Vec3 = (
@@ -460,9 +1308,9 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
         first = Platform(
             index=0,
             center=(0.0, 0.0, 0.0),
-            size=size,
+            size=start_size,
             heading=0.0,
-            aabb=Aabb.from_center_size((0.0, 0.0, -size[2] / 2), size),
+            aabb=Aabb.from_center_size((0.0, 0.0, -start_size[2] / 2), start_size),
         )
         return [first], [0.0], [], []
 
@@ -477,7 +1325,8 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
             segment_index = i - 1
             rides_ramp = kinds[segment_index] if segment_index < len(kinds) else False
             for _ in range(params.max_attempts):
-                drop = rng.uniform(params.drop[0], params.drop[1])
+                drop_lo = max(params.drop[0], 0.0) if rides_ramp else params.drop[0]
+                drop = rng.uniform(drop_lo, params.drop[1])
                 if rides_ramp:
                     gap = 0.0
                 else:
@@ -534,21 +1383,23 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                         ramp.exit_velocity(params.ramp_entry_speed),
                         target_z=prev.center[2] - drop,
                     )
+                    candidate_ramp = ramp
+                    candidate_size: Vec3 = _landing_size(
+                        params, i, checkpoints, base_size=landing_size
+                    )
                     # The widened landing platform's leading edge sits at the landing point.
-                    landing_half: Vec2 = (landing_size[0] / 2, landing_size[1] / 2)
+                    landing_half: Vec2 = (candidate_size[0] / 2, candidate_size[1] / 2)
                     landing_exit = ray_exit(landing_half, d)
                     center = (
                         landing[0] + d[0] * landing_exit,
                         landing[1] + d[1] * landing_exit,
                         prev.center[2] - drop,
                     )
-                    candidate_ramp = ramp
-                    candidate_size: Vec3 = landing_size
                     gap = 0.0  # distance from the ramp's far edge to the platform's leading edge
                 else:
                     dist = 2 * exit_dist + gap
                     center = (prev.center[0] + d[0] * dist, prev.center[1] + d[1] * dist, prev.center[2] - drop)
-                    candidate_size = size
+                    candidate_size = _landing_size(params, i, checkpoints, base_size=size)
 
                 candidate = Platform(
                     index=i,
@@ -609,4 +1460,15 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
         bounds = bounds.union(platform.aabb)
     for _, ramp in ramps:
         bounds = bounds.union(ramp.aabb)
-    return Trajectory(params, platforms, tuple(segments), restarts, bounds, tuple(ramps), decks)
+    return Trajectory(
+        params,
+        platforms,
+        tuple(segments),
+        restarts,
+        bounds,
+        tuple(ramps),
+        decks,
+        (),
+        checkpoints,
+        spawn_count,
+    )
