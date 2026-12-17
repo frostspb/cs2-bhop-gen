@@ -165,12 +165,12 @@ def test_day_is_template_and_theme_values() -> None:
 def test_day_output_matches_pre_stage_3_4_anchor() -> None:
     """Masked day dumps are byte-identical to the output before Stage 3.4."""
     anchors = [
-        ("linear_default", build_document(5, 0, 0), "9a5d454bae46b59229e6d8e872f574ec0680af01bd06f1a867fbe8454fa6eb77"),
-        ("traj_default", build_document(12, 1, 4), "d95b0322a99254d37701e193b0c3224577508a9fdd119304a239b9e19e5334ca"),
+        ("linear_default", build_document(5, 0, 0), "35e0980cda53d43cfae29b815d64fa61010cf63bb5d6baa3a2a24b260c697dce"),
+        ("traj_default", build_document(12, 1, 4), "6ea37c93738daec36c33cac1ae374a51d918644bac339047e34043358a8ddd5e"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),
-            "2b6c464ca95a2f8e73e45332994b6438636a3867e327702b062cb5058b9989d9",
+            "0e892090693e587704c8619f866e9ff327a68c5755841e6a1750521f8208f8f9",
         ),
     ]
     for name, document, expected in anchors:

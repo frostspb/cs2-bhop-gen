@@ -11,18 +11,20 @@ from bhop_gen.cli import build_document, main
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
 from bhop_gen.geometry.mesh import Box, mesh_world_aabb
 from bhop_gen.geometry.ramps import GRAVITY
+from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z
 from bhop_gen.geometry.trajectory import (
-    ASCENT_RECEIVER_MARGIN,
     ASCENT_SHAFT_MIN_SIZE,
     ASCENT_SHAFT_SIZE,
     CHECKPOINT_SIZE,
     DEFAULT_WAVE_LEN,
+    PUSH_EXIT_GAP,
     SPAWN_SPACING,
     Difficulty,
     TrajectoryParams,
     generate,
     spawn_footprint,
     spawn_grid_offsets,
+    unit_direction,
 )
 from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, format_vec3
@@ -33,7 +35,6 @@ from bhop_gen.layouts import (
     PUSHDIR_UP,
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
-    TELEPORT_TOP_OFFSET,
     architecture_boxes,
     push_trigger_spec,
     room_supports,
@@ -42,6 +43,7 @@ from bhop_gen.layouts import (
     trajectory_map,
     zone_boxes,
 )
+from bhop_gen.geometry.reachability import TELEPORT_TOP_CLEARANCE_MIN
 
 SPAWN_HEIGHT_LAYOUT = 0.4147644043
 DESTINATION_HEIGHT_LAYOUT = 0.0000305176
@@ -150,12 +152,23 @@ def test_push_speed_formula_and_geometry() -> None:
         assert spec.speed == expected_speed
         if height == 512.0:
             assert (spec.direction, spec.speed) == (PUSHDIR_UP, 971)
-        # The receiving platform is centred directly above the entry/shaft.
+        # The receiving platform is raised and shifted forward, never above the
+        # shaft exit (the player launches straight up out of the shaft).
         shaft = ascent.shaft_aabb
-        assert receiver.center[0] == pytest.approx(entry.center[0])
-        assert receiver.center[1] == pytest.approx(entry.center[1])
         assert shaft.center[0] == pytest.approx(entry.center[0])
         assert shaft.center[1] == pytest.approx(entry.center[1])
+        dx = max(
+            receiver.aabb.min[0] - shaft.max[0],
+            shaft.min[0] - receiver.aabb.max[0],
+            0.0,
+        )
+        dy = max(
+            receiver.aabb.min[1] - shaft.max[1],
+            shaft.min[1] - receiver.aabb.max[1],
+            0.0,
+        )
+        assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
+        assert receiver.aabb.min[2] >= shaft.max[2]
 
 
 def test_vertical_push_ascent_invariants_50_seeds() -> None:
@@ -176,20 +189,52 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                     assert receiver.center[2] - entry.center[2] == pytest.approx(
                         params.ascent_height
                     )
-                    assert receiver.center[0] == pytest.approx(entry.center[0])
-                    assert receiver.center[1] == pytest.approx(entry.center[1])
                     assert ASCENT_SHAFT_MIN_SIZE - 1e-6 <= shaft.size[0] <= ASCENT_SHAFT_SIZE + 1e-6
                     assert shaft.size[0] == pytest.approx(shaft.size[1])
-                    assert receiver.size[0] >= shaft.size[0] + 2.0 * ASCENT_RECEIVER_MARGIN
-                    assert receiver.size[1] >= shaft.size[1] + 2.0 * ASCENT_RECEIVER_MARGIN
-                    assert shaft.min[0] >= receiver.aabb.min[0] + ASCENT_RECEIVER_MARGIN - 1e-9
-                    assert shaft.max[0] <= receiver.aabb.max[0] - ASCENT_RECEIVER_MARGIN + 1e-9
-                    assert shaft.min[1] >= receiver.aabb.min[1] + ASCENT_RECEIVER_MARGIN - 1e-9
-                    assert shaft.max[1] <= receiver.aabb.max[1] - ASCENT_RECEIVER_MARGIN + 1e-9
+                    # The shaft stays centred over the entry platform while the
+                    # receiver is shifted forward: it never covers the exit.
+                    assert shaft.center[0] == pytest.approx(entry.center[0])
+                    assert shaft.center[1] == pytest.approx(entry.center[1])
+                    direction = unit_direction(entry.heading)
+                    axis = 0 if abs(direction[0]) >= abs(direction[1]) else 1
+                    sign = 1.0 if direction[axis] >= 0.0 else -1.0
+                    assert receiver.center[axis] - entry.center[axis] == pytest.approx(
+                        sign
+                        * (
+                            shaft.size[axis] / 2.0
+                            + PUSH_EXIT_GAP
+                            + receiver.size[axis] / 2.0
+                        )
+                    )
+                    assert receiver.center[1 - axis] == pytest.approx(entry.center[1 - axis])
+                    dx = max(
+                        receiver.aabb.min[0] - shaft.max[0],
+                        shaft.min[0] - receiver.aabb.max[0],
+                        0.0,
+                    )
+                    dy = max(
+                        receiver.aabb.min[1] - shaft.max[1],
+                        shaft.min[1] - receiver.aabb.max[1],
+                        0.0,
+                    )
+                    assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
                     assert shaft.min[2] == pytest.approx(entry.center[2])
                     assert shaft.max[2] == pytest.approx(
                         receiver.center[2] - receiver.size[2]
                     )
+                    # The prism above the shaft exit is free of every solid.
+                    prism = Aabb(
+                        (shaft.min[0], shaft.min[1], shaft.max[2]),
+                        (
+                            shaft.max[0],
+                            shaft.max[1],
+                            receiver.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z,
+                        ),
+                    )
+                    for platform in traj.platforms:
+                        assert not overlap(prism, platform.aabb)
+                    for _, ramp in traj.ramps:
+                        assert not overlap(prism, ramp.aabb)
                     spec = push_trigger_spec(traj, ascent)
                     expected_speed = min(
                         2048,
@@ -447,59 +492,69 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
         assert isinstance(raw, str)
         destination_origins[name] = _vec3(raw)
     assert len(dest_names) == len(set(dest_names))
-    # Every trigger_teleport target resolves to exactly one destination and no
-    # target is reused (finish/secret teleports included).
+    # Every trigger_teleport target resolves to a destination; a tier volume
+    # emits one trigger per split rectangle, all sharing its targetname.
     targets = []
+    trigger_boxes: dict[str, list[Aabb]] = {}
     for trigger in triggers:
         target = _properties(trigger).get("target")
         assert isinstance(target, str) and target.startswith("bh_")
         targets.append(target)
-    assert set(targets) == set(dest_names)
-    assert len(targets) == len(set(targets))
-
-    volume_boxes: list[Aabb] = []
-    for trigger, volume in zip(triggers, expected_volumes):
-        props = _properties(trigger)
-        target = props.get("target")
-        assert target == volume.targetname
-        assert target in destination_origins
         low, high = _entity_box(trigger)
-        box = Aabb(low, high)
-        # Exactly matches the planned volume box.
-        assert low == pytest.approx(
-            (
-                volume.box.center[0] - volume.box.size[0] / 2,
-                volume.box.center[1] - volume.box.size[1] / 2,
-                volume.box.center[2] - volume.box.size[2] / 2,
-            ),
-            abs=1e-9,
-        )
-        assert high == pytest.approx(
-            (
-                volume.box.center[0] + volume.box.size[0] / 2,
-                volume.box.center[1] + volume.box.size[1] / 2,
-                volume.box.center[2] + volume.box.size[2] / 2,
-            ),
-            abs=1e-9,
-        )
-        for solid in solids + push_boxes:
-            assert not overlap(box, solid), ("teleport intersects solid", volume.tier_index)
-        for other in volume_boxes:
-            assert not overlap(box, other), ("teleport volumes overlap", volume.tier_index)
-        volume_boxes.append(box)
+        trigger_boxes.setdefault(target, []).append(Aabb(low, high))
+    assert set(targets) == set(dest_names)
+    assert all(trigger_boxes[name] for name in dest_names)
 
-        assert destination_origins[target] == pytest.approx(volume.destination, abs=1e-9)
+    embedded_volume_boxes: list[Aabb] = []
+    for volume in expected_volumes:
+        assert volume.targetname in destination_origins
+        planned = [
+            Aabb.from_center_size(box.center, box.size) for box in volume.boxes
+        ]
+        actual = trigger_boxes.get(volume.targetname, [])
+        assert len(actual) == len(planned) >= 1
+        for box, planned_box in zip(actual, planned):
+            # Each emitted trigger matches one planned split box.
+            assert box.min == pytest.approx(planned_box.min, abs=1e-9)
+            assert box.max == pytest.approx(planned_box.max, abs=1e-9)
+            for solid in solids + push_boxes:
+                assert not overlap(box, solid), (
+                    "teleport intersects solid",
+                    volume.tier_index,
+                )
+            for other in embedded_volume_boxes:
+                assert not overlap(box, other), (
+                    "teleport volumes overlap",
+                    volume.tier_index,
+                )
+            embedded_volume_boxes.append(box)
+
+        assert destination_origins[volume.targetname] == pytest.approx(
+            volume.destination, abs=1e-9
+        )
         checkpoint = platforms[volume.checkpoint_platform]
         assert volume.destination[2] == pytest.approx(
             checkpoint.center[2] + DESTINATION_HEIGHT, abs=1e-9
         )
-        assert volume.destination[:2] == pytest.approx(checkpoint.center[:2], abs=1e-9)
+        # Destination stays inside its checkpoint platform footprint and off
+        # every trigger (validator rule 4).
+        assert (
+            checkpoint.aabb.min[0] - 1e-6
+            <= volume.destination[0]
+            <= checkpoint.aabb.max[0] + 1e-6
+        )
+        assert (
+            checkpoint.aabb.min[1] - 1e-6
+            <= volume.destination[1]
+            <= checkpoint.aabb.max[1] + 1e-6
+        )
         # Destination faces the leaving segment of its checkpoint platform.
         matching = [
             entity
             for entity in destinations
-            if _properties(entity).get("targetname") == target
+            if _properties(entity).get("targetname") == volume.targetname
         ]
+        assert len(matching) == 1
         angles = matching[0].get("angles")
         assert isinstance(angles, str)
         assert float(angles.split()[1]) == pytest.approx(checkpoint.heading, abs=1e-6)
@@ -536,27 +591,33 @@ def test_per_tier_teleport_volume_geometry_and_wiring() -> None:
         bounds = boxes[0]
         for box in boxes[1:]:
             bounds = bounds.union(box)
-        low_z = volume.box.center[2] - volume.box.size[2] / 2
-        high_z = volume.box.center[2] + volume.box.size[2] / 2
-        assert volume.box.center[0] - volume.box.size[0] / 2 == pytest.approx(
-            bounds.min[0] - TELEPORT_MARGIN, abs=1e-9
-        )
-        assert volume.box.center[1] - volume.box.size[1] / 2 == pytest.approx(
-            bounds.min[1] - TELEPORT_MARGIN, abs=1e-9
-        )
-        assert volume.box.center[0] + volume.box.size[0] / 2 == pytest.approx(
-            bounds.max[0] + TELEPORT_MARGIN, abs=1e-9
-        )
-        assert volume.box.center[1] + volume.box.size[1] / 2 == pytest.approx(
-            bounds.max[1] + TELEPORT_MARGIN, abs=1e-9
-        )
         lowest_top = min(traj.platforms[i].center[2] for i in tier.platforms)
         tier_bottom = min(box.min[2] for box in boxes)
-        # Preferred band starts at tier_bottom - TELEPORT_FLOOR_DROP; stacked
-        # waves may push the catcher deeper to find a collision-free slab.
-        assert low_z < high_z
-        assert high_z <= tier_bottom - TELEPORT_TOP_OFFSET + 1e-6
-        assert high_z <= lowest_top - TELEPORT_TOP_OFFSET + 1e-6
+        assert volume.boxes
+        for planned in volume.boxes:
+            low_z = planned.center[2] - planned.size[2] / 2
+            high_z = planned.center[2] + planned.size[2] / 2
+            # Each split rectangle lies inside the tier footprint expanded by
+            # TELEPORT_MARGIN and clears the tier top by the minimum slab
+            # clearance (older constants are superseded).
+            assert planned.center[0] - planned.size[0] / 2 >= bounds.min[0] - TELEPORT_MARGIN - 1e-9
+            assert planned.center[0] + planned.size[0] / 2 <= bounds.max[0] + TELEPORT_MARGIN + 1e-9
+            assert planned.center[1] - planned.size[1] / 2 >= bounds.min[1] - TELEPORT_MARGIN - 1e-9
+            assert planned.center[1] + planned.size[1] / 2 <= bounds.max[1] + TELEPORT_MARGIN + 1e-9
+            assert low_z < high_z
+            assert high_z <= tier_bottom - TELEPORT_TOP_CLEARANCE_MIN + 1e-6
+            assert high_z <= lowest_top - TELEPORT_TOP_CLEARANCE_MIN + 1e-6
+        # Split boxes never overlap another tier's expanded footprint (the
+        # per-tier XY isolation rule).
+        for other in teleport_volumes(traj):
+            if other.tier_index == volume.tier_index:
+                continue
+            for planned in volume.boxes:
+                for other_box in other.boxes:
+                    assert not overlap(
+                        Aabb.from_center_size(planned.center, planned.size),
+                        Aabb.from_center_size(other_box.center, other_box.size),
+                    )
         # Destination is the first checkpoint owned by the tier (platform 0 for tier 0).
         owned_checkpoints = [c for c in traj.checkpoints if c in set(tier.platforms)]
         expected_checkpoint = owned_checkpoints[0] if owned_checkpoints else tier.platforms[0]

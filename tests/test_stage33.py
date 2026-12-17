@@ -29,6 +29,8 @@ from bhop_gen.layouts import (
     COLUMN_MIN_HEIGHT,
     COLUMN_MIN_SIZE,
     ROOM_FLOOR,
+    ROOM_POST_INSET,
+    ROOM_POST_SIZE,
     ROOM_SUPPORT_MARGIN,
     architecture_boxes,
     base_slab,
@@ -241,6 +243,7 @@ def test_base_slab_covers_every_room_footprint() -> None:
 
 
 def test_room_supports_stand_between_floor_and_slab() -> None:
+    half = ROOM_POST_SIZE / 2.0
     for preset in Difficulty:
         for seed in range(10):
             traj = generate(TrajectoryParams.for_preset(preset, count=25, seed=seed))
@@ -249,28 +252,47 @@ def test_room_supports_stand_between_floor_and_slab() -> None:
             assert base is not None
             base_top = base.center[2] + base.size[2] / 2.0
             supports = room_supports(traj, base_top)
-            assert len(supports) == len(rooms) >= 1
+            assert len(supports) == 4 * len(rooms) >= 4
             base_box = Aabb.from_center_size(base.center, base.size)
-            for room, support in zip(rooms, supports):
+            for room in rooms:
                 outer = room_outer_aabb(room)
-                assert support.center[0] == pytest.approx(outer.center[0], abs=1e-9)
-                assert support.center[1] == pytest.approx(outer.center[1], abs=1e-9)
-                assert support.size[0] == pytest.approx(outer.size[0], abs=1e-9)
-                assert support.size[1] == pytest.approx(outer.size[1], abs=1e-9)
-                top = support.center[2] + support.size[2] / 2.0
-                bottom = support.center[2] - support.size[2] / 2.0
-                assert top == pytest.approx(room.interior.min[2] - ROOM_FLOOR, abs=1e-9)
-                assert bottom == pytest.approx(base_top, abs=1e-9)
-                assert support.size[2] >= COLUMN_MIN_HEIGHT
-                # The support footprint lies inside the slab's XY rectangle.
-                support_low_x = support.center[0] - support.size[0] / 2.0
-                support_high_x = support.center[0] + support.size[0] / 2.0
-                support_low_y = support.center[1] - support.size[1] / 2.0
-                support_high_y = support.center[1] + support.size[1] / 2.0
-                assert base_box.min[0] <= support_low_x + 1e-6
-                assert support_high_x <= base_box.max[0] + 1e-6
-                assert base_box.min[1] <= support_low_y + 1e-6
-                assert support_high_y <= base_box.max[1] + 1e-6
+                posts = [
+                    post
+                    for post in supports
+                    if abs(post.center[0] - outer.center[0]) <= outer.size[0] / 2.0
+                    and abs(post.center[1] - outer.center[1]) <= outer.size[1] / 2.0
+                ]
+                assert len(posts) == 4
+                corners = set()
+                for post in posts:
+                    # Each post is a square corner pillar inset inside the
+                    # room's outer footprint, from floor underside to slab top.
+                    assert post.size[0] == pytest.approx(ROOM_POST_SIZE, abs=1e-9)
+                    assert post.size[1] == pytest.approx(ROOM_POST_SIZE, abs=1e-9)
+                    top = post.center[2] + post.size[2] / 2.0
+                    bottom = post.center[2] - post.size[2] / 2.0
+                    assert top == pytest.approx(room.interior.min[2] - ROOM_FLOOR, abs=1e-9)
+                    assert bottom == pytest.approx(base_top, abs=1e-9)
+                    assert post.size[2] >= COLUMN_MIN_HEIGHT
+                    low_x = post.center[0] - half
+                    high_x = post.center[0] + half
+                    low_y = post.center[1] - half
+                    high_y = post.center[1] + half
+                    assert outer.min[0] + ROOM_POST_INSET - 1e-6 <= low_x
+                    assert high_x <= outer.max[0] - ROOM_POST_INSET + 1e-6
+                    assert outer.min[1] + ROOM_POST_INSET - 1e-6 <= low_y
+                    assert high_y <= outer.max[1] - ROOM_POST_INSET + 1e-6
+                    assert base_box.min[0] <= low_x + 1e-6
+                    assert high_x <= base_box.max[0] + 1e-6
+                    assert base_box.min[1] <= low_y + 1e-6
+                    assert high_y <= base_box.max[1] + 1e-6
+                    corners.add(
+                        (
+                            post.center[0] < outer.center[0],
+                            post.center[1] < outer.center[1],
+                        )
+                    )
+                assert corners == {(True, True), (True, False), (False, True), (False, False)}
 
 
 def test_room_supports_never_intersect_any_trigger() -> None:
@@ -376,7 +398,7 @@ def test_trajectory_map_emits_the_architecture() -> None:
     architecture = architecture_boxes(traj)
     supports = room_supports(traj)
     assert len(architecture) == 3  # base slab + start + finish columns
-    assert len(supports) == len(_rooms(traj)) >= 1
+    assert len(supports) == 4 * len(_rooms(traj)) >= 4
     assert len(document.world_meshes()) == (
         len(traj.platforms)
         + len(traj.ramps)

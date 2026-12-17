@@ -57,6 +57,14 @@ from .trajectory import (
 
 _EPS: float = 1e-6
 
+#: Rule 4 layout clearance specs (Stage 3.3b validation).
+TELEPORT_TOP_CLEARANCE_MIN: float = 160.0
+PUSH_EXIT_CLEARANCE_Z: float = 96.0
+PUSH_EXIT_GAP_MAX: float = 64.0
+DESTINATION_HEIGHT_MIN: float = 16.0
+DESTINATION_HEIGHT_MAX: float = 32.0
+WORLD_SAFE_LIMIT: float = 24576.0
+
 __all__ = [
     "FIRST_HOP_V_ENTRY",
     "JUMP_VZ",
@@ -247,6 +255,459 @@ def _takeoff(platform, direction: Vec2) -> Vec3:
         platform.center[1] + direction[1] * distance,
         platform.center[2],
     )
+
+
+def _box_aabb(box) -> Aabb:
+    """AABB of a duck-typed ``Box`` (``center`` / ``size``)."""
+    return Aabb.from_center_size(box.center, box.size)
+
+
+def _box_top(box) -> float:
+    return box.center[2] + box.size[2] / 2.0
+
+
+def _volume_boxes(volume) -> Tuple[object, ...]:
+    """Trigger boxes of a teleport volume: ``boxes`` when present, else ``box``."""
+    boxes = getattr(volume, "boxes", None)
+    if boxes is not None:
+        return tuple(boxes)
+    box = getattr(volume, "box", None)
+    return (box,) if box is not None else ()
+
+
+def _xy_overlap(a: Aabb, b: Aabb) -> bool:
+    """Strict overlap of the XY projections of two AABBs."""
+    return (
+        a.min[0] < b.max[0] - _EPS
+        and b.min[0] < a.max[0] - _EPS
+        and a.min[1] < b.max[1] - _EPS
+        and b.min[1] < a.max[1] - _EPS
+    )
+
+
+def _owned_platforms(
+    trajectory: Trajectory,
+    tier_index: int,
+    tier_platforms: Mapping[int, Tuple[int, ...]],
+) -> Tuple[int, ...]:
+    """Platform indices owned by ``tier_index`` (all platforms for an untiered map)."""
+    owned = tier_platforms.get(tier_index)
+    if owned is not None:
+        return tuple(owned)
+    if not trajectory.tiers and tier_index == 0:
+        return tuple(range(len(trajectory.platforms)))
+    return ()
+
+
+def _check_push_exit(
+    trajectory: Trajectory,
+    platforms: Sequence,
+    extra_boxes: Sequence[Tuple[str, Aabb]],
+    violations: List[Violation],
+) -> None:
+    """Rule 4: push shaft exit prism, receiver gap and covering checks."""
+    for ascent in trajectory.ascents:
+        if ascent.kind != "push" or ascent.shaft_aabb is None:
+            continue
+        if not (0 <= ascent.receiving_segment < len(trajectory.segments)):
+            continue
+        segment = trajectory.segments[ascent.receiving_segment]
+        if not (0 <= segment.end < len(platforms)):
+            continue
+        receiver = platforms[segment.end]
+        shaft = ascent.shaft_aabb
+        target_z = receiver.center[2]
+        low_z = shaft.max[2]
+        high_z = max(target_z + PUSH_EXIT_CLEARANCE_Z, low_z)
+        prism = Aabb(
+            (shaft.min[0], shaft.min[1], low_z),
+            (shaft.max[0], shaft.max[1], high_z),
+        )
+        blocked: str | None = None
+        blocked_box: Aabb | None = None
+        for index, platform_box in enumerate(platform.aabb for platform in platforms):
+            if overlap(prism, platform_box):
+                blocked = f"platform {index}"
+                blocked_box = platform_box
+                break
+        if blocked is None:
+            for label, box in extra_boxes:
+                if overlap(prism, box):
+                    blocked = label
+                    blocked_box = box
+                    break
+        if blocked is not None:
+            violations.append(
+                Violation(
+                    "push_exit_blocked",
+                    ascent.receiving_segment,
+                    (
+                        f"segment {ascent.receiving_segment}: push exit prism above the shaft "
+                        f"is blocked by {blocked}"
+                    ),
+                    {
+                        "receiving_segment": ascent.receiving_segment,
+                        "obstacle": blocked,
+                        "box": blocked_box,
+                        "prism": prism,
+                    },
+                    severity="error",
+                )
+            )
+        dx = max(
+            receiver.aabb.min[0] - shaft.max[0],
+            shaft.min[0] - receiver.aabb.max[0],
+            0.0,
+        )
+        dy = max(
+            receiver.aabb.min[1] - shaft.max[1],
+            shaft.min[1] - receiver.aabb.max[1],
+            0.0,
+        )
+        gap = sqrt(dx * dx + dy * dy)
+        if gap <= _EPS:
+            violations.append(
+                Violation(
+                    "push_receiver_covers_shaft",
+                    ascent.receiving_segment,
+                    (
+                        f"segment {ascent.receiving_segment}: push receiver "
+                        f"{segment.end} covers the shaft exit footprint"
+                    ),
+                    {
+                        "receiving_segment": ascent.receiving_segment,
+                        "receiver": segment.end,
+                        "gap": gap,
+                    },
+                    severity="error",
+                )
+            )
+        elif gap > PUSH_EXIT_GAP_MAX + _EPS:
+            violations.append(
+                Violation(
+                    "push_exit_gap",
+                    ascent.receiving_segment,
+                    (
+                        f"segment {ascent.receiving_segment}: horizontal gap {gap:.1f} u "
+                        f"from shaft to receiver exceeds {PUSH_EXIT_GAP_MAX:.0f} u"
+                    ),
+                    {
+                        "receiving_segment": ascent.receiving_segment,
+                        "receiver": segment.end,
+                        "gap": gap,
+                        "max": PUSH_EXIT_GAP_MAX,
+                    },
+                    severity="error",
+                )
+            )
+
+
+def _check_teleport_layout(
+    trajectory: Trajectory,
+    volumes: Sequence,
+    platforms: Sequence,
+    tier_platforms: Mapping[int, Tuple[int, ...]],
+    violations: List[Violation],
+) -> None:
+    """Rule 4: teleport slab clearance below tier tops and cross-tier isolation."""
+    for volume in volumes:
+        owned = _owned_platforms(trajectory, volume.tier_index, tier_platforms)
+        valid = [index for index in owned if 0 <= index < len(platforms)]
+        if not valid:
+            continue
+        lowest_top = min(platforms[index].center[2] for index in valid)
+        limit = lowest_top - TELEPORT_TOP_CLEARANCE_MIN
+        for box in _volume_boxes(volume):
+            top = _box_top(box)
+            if top > limit + _EPS:
+                violations.append(
+                    Violation(
+                        "teleport_slab_too_high",
+                        None,
+                        (
+                            f"tier {volume.tier_index} teleport slab top {top:.1f} u is above "
+                            f"{limit:.1f} u (lowest tier top {lowest_top:.1f} - "
+                            f"{TELEPORT_TOP_CLEARANCE_MIN:.0f})"
+                        ),
+                        {
+                            "tier": volume.tier_index,
+                            "top": top,
+                            "limit": limit,
+                            "lowest_top": lowest_top,
+                        },
+                        severity="error",
+                    )
+                )
+
+    # XY projections of different tiers must not intersect.
+    volume_boxes = [(volume, _volume_boxes(volume)) for volume in volumes]
+    for first_index, (first, first_boxes) in enumerate(volume_boxes):
+        for second, second_boxes in volume_boxes[first_index + 1 :]:
+            if first.tier_index == second.tier_index:
+                continue
+            if any(
+                _xy_overlap(_box_aabb(a), _box_aabb(b))
+                for a in first_boxes
+                for b in second_boxes
+            ):
+                violations.append(
+                    Violation(
+                        "tier_teleport_overlap",
+                        None,
+                        (
+                            f"tier {first.tier_index} and tier {second.tier_index} "
+                            f"teleport XY projections overlap"
+                        ),
+                        {
+                            "tier": first.tier_index,
+                            "other_tier": second.tier_index,
+                            "kind": "volume_volume",
+                        },
+                        severity="error",
+                    )
+                )
+
+    # A tier's slab must not sit under a platform of another tier.
+    for volume, boxes in volume_boxes:
+        owned = set(_owned_platforms(trajectory, volume.tier_index, tier_platforms))
+        for box in boxes:
+            box_aabb = _box_aabb(box)
+            trigger_top = _box_top(box)
+            for index, platform in enumerate(platforms):
+                if index in owned:
+                    continue
+                if not _xy_overlap(box_aabb, platform.aabb):
+                    continue
+                if trigger_top < platform.aabb.min[2] - _EPS:
+                    violations.append(
+                        Violation(
+                            "tier_teleport_overlap",
+                            None,
+                            (
+                                f"tier {volume.tier_index} teleport slab sits under "
+                                f"platform {index} of another tier"
+                            ),
+                            {
+                                "tier": volume.tier_index,
+                                "platform": index,
+                                "trigger_top": trigger_top,
+                                "platform_bottom": platform.aabb.min[2],
+                                "kind": "under_platform",
+                            },
+                            severity="error",
+                        )
+                    )
+                    break
+
+
+def _check_destinations(
+    trajectory: Trajectory,
+    volumes: Sequence,
+    finish,
+    zones: Sequence,
+    platforms: Sequence,
+    violations: List[Violation],
+) -> None:
+    """Rule 4: teleport destinations sit 16..32 u above their floor, in XY, outside triggers."""
+    trigger_boxes: List[Aabb] = []
+    for volume in volumes:
+        for box in _volume_boxes(volume):
+            trigger_boxes.append(_box_aabb(box))
+    if finish is not None:
+        trigger = getattr(finish, "trigger", None)
+        if trigger is not None:
+            trigger_boxes.append(_box_aabb(trigger))
+    for zone in zones:
+        trigger = getattr(zone, "trigger", None)
+        if trigger is not None:
+            trigger_boxes.append(_box_aabb(trigger))
+    room_list = []
+    if finish is not None and getattr(finish, "room", None) is not None:
+        room_list.append(finish.room)
+    for zone in zones:
+        room = getattr(zone, "room", None)
+        if room is not None:
+            room_list.append(room)
+    for room in room_list:
+        back_trigger = getattr(room, "back_trigger", None)
+        if back_trigger is not None:
+            trigger_boxes.append(_box_aabb(back_trigger))
+
+    def check_point(
+        point: Tuple[float, float, float],
+        floor_z: float,
+        floor_aabb: Aabb,
+        label: str,
+        data: Dict[str, object],
+    ) -> None:
+        low = floor_z + DESTINATION_HEIGHT_MIN
+        high = floor_z + DESTINATION_HEIGHT_MAX
+        z = point[2]
+        if z < low - _EPS or z > high + _EPS:
+            violations.append(
+                Violation(
+                    "destination_height",
+                    None,
+                    (
+                        f"{label}: destination z {z:.2f} is outside "
+                        f"[{low:.1f}, {high:.1f}] ({floor_z:.1f} + "
+                        f"{DESTINATION_HEIGHT_MIN:.0f}..{DESTINATION_HEIGHT_MAX:.0f})"
+                    ),
+                    {**data, "z": z, "floor": floor_z, "low": low, "high": high},
+                    severity="error",
+                )
+            )
+        inside_xy = (
+            floor_aabb.min[0] - _EPS <= point[0] <= floor_aabb.max[0] + _EPS
+            and floor_aabb.min[1] - _EPS <= point[1] <= floor_aabb.max[1] + _EPS
+        )
+        if not inside_xy:
+            violations.append(
+                Violation(
+                    "destination_outside_floor",
+                    None,
+                    f"{label}: destination XY ({point[0]:.1f}, {point[1]:.1f}) is outside its floor",
+                    {**data, "point": point, "floor_aabb": floor_aabb},
+                    severity="error",
+                )
+            )
+        for trigger_index, trigger_box in enumerate(trigger_boxes):
+            if trigger_box.contains_point(point, _EPS):
+                violations.append(
+                    Violation(
+                        "destination_in_trigger",
+                        None,
+                        f"{label}: destination lies inside trigger_teleport box {trigger_index}",
+                        {
+                            **data,
+                            "point": point,
+                            "trigger": trigger_index,
+                            "trigger_box": trigger_box,
+                        },
+                        severity="error",
+                    )
+                )
+                break
+
+    for volume in volumes:
+        checkpoint = volume.checkpoint_platform
+        if not (0 <= checkpoint < len(platforms)):
+            continue
+        platform = platforms[checkpoint]
+        check_point(
+            volume.destination,
+            platform.center[2],
+            platform.aabb,
+            f"tier {volume.tier_index} teleport destination",
+            {"kind": "tier", "tier": volume.tier_index, "platform": checkpoint},
+        )
+
+    if finish is not None and getattr(finish, "room", None) is not None:
+        room = finish.room
+        check_point(
+            finish.destination,
+            room.interior.min[2],
+            room.interior,
+            "finish room destination",
+            {"kind": "finish_room"},
+        )
+        if platforms:
+            check_point(
+                room.back_destination,
+                platforms[0].center[2],
+                platforms[0].aabb,
+                "finish room back destination",
+                {"kind": "finish_back", "platform": 0},
+            )
+
+    for zone in zones:
+        room = getattr(zone, "room", None)
+        if room is None:
+            continue
+        check_point(
+            zone.destination,
+            room.interior.min[2],
+            room.interior,
+            f"secret {zone.index} room destination",
+            {"kind": "secret_room", "secret": zone.index},
+        )
+        target_index: int | None = None
+        if 0 <= zone.index < len(trajectory.secrets):
+            target_index = trajectory.secrets[zone.index].checkpoint_platform
+        if target_index is not None and 0 <= target_index < len(platforms):
+            platform = platforms[target_index]
+            check_point(
+                room.back_destination,
+                platform.center[2],
+                platform.aabb,
+                f"secret {zone.index} room back destination",
+                {"kind": "secret_back", "secret": zone.index, "platform": target_index},
+            )
+
+
+def _check_room_perimeter(
+    trajectory: Trajectory,
+    finish,
+    zones: Sequence,
+    violations: List[Violation],
+) -> None:
+    """Rule 4 warning: finish/secret rooms and supports stay inside +-WORLD_SAFE_LIMIT."""
+    try:
+        from bhop_gen.layouts import room_boxes, room_outer_aabb, room_supports
+    except Exception:  # noqa: BLE001 - diagnostics must not crash on a layout quirk
+        return
+    rooms = []
+    if finish is not None and getattr(finish, "room", None) is not None:
+        rooms.append(finish.room)
+    for zone in zones:
+        room = getattr(zone, "room", None)
+        if room is not None:
+            rooms.append(room)
+    items: List[Tuple[str, object]] = []
+    for index, room in enumerate(rooms):
+        try:
+            for position, box in enumerate(room_boxes(room)):
+                items.append((f"room {index} box {position}", box))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            items.append((f"room {index} outer", room_outer_aabb(room)))
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        for position, support in enumerate(room_supports(trajectory)):
+            items.append((f"room support {position}", support))
+    except Exception:  # noqa: BLE001
+        pass
+    for label, item in items:
+        try:
+            if hasattr(item, "min") and hasattr(item, "max"):
+                low, high = item.min, item.max
+            else:
+                cx, cy, cz = item.center
+                sx, sy, sz = item.size
+                low = (cx - sx / 2.0, cy - sy / 2.0, cz - sz / 2.0)
+                high = (cx + sx / 2.0, cy + sy / 2.0, cz + sz / 2.0)
+        except Exception:  # noqa: BLE001
+            continue
+        if any(
+            low[axis] < -WORLD_SAFE_LIMIT - _EPS
+            or high[axis] > WORLD_SAFE_LIMIT + _EPS
+            for axis in range(3)
+        ):
+            violations.append(
+                Violation(
+                    "room_outside_safe_perimeter",
+                    None,
+                    (
+                        f"{label} extends outside +-{WORLD_SAFE_LIMIT:.0f} u on X/Y/Z "
+                        f"(min {tuple(round(value, 1) for value in low)}, "
+                        f"max {tuple(round(value, 1) for value in high)})"
+                    ),
+                    {"item": label, "min": low, "max": high},
+                    severity="warning",
+                )
+            )
 
 
 # --- validator --------------------------------------------------------------
@@ -455,7 +916,8 @@ def check_trajectory(
         target_node = len(platforms) - 1
 
     secret_destinations: List[Tuple[int, int]] = []
-    for zone in _secret_zones(trajectory):
+    zones = _secret_zones(trajectory)
+    for zone in zones:
         node = next_node
         next_node += 1
         secret = (
@@ -579,6 +1041,16 @@ def check_trajectory(
                     severity="error",
                 )
             )
+
+    # --- rule 4: layout clearances and destinations ------------------------
+    _check_push_exit(trajectory, platforms, extra_boxes, violations)
+    _check_teleport_layout(
+        trajectory, volumes, platforms, tier_platforms, violations
+    )
+    _check_destinations(
+        trajectory, volumes, finish, zones, platforms, violations
+    )
+    _check_room_perimeter(trajectory, finish, zones, violations)
 
     return ReachabilityReport(tuple(violations))
 

@@ -4,21 +4,23 @@ import hashlib
 
 import pytest
 
-from bhop_gen.geometry.aabb import min_clearance, overlap, overlap_mask, separation
+from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap, overlap_mask, separation
 from bhop_gen.geometry.ramps import flight_time, landing_point
+from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z
 from bhop_gen.geometry.trajectory import (
     ASCENT_RAMP_MIN_RISE,
     ASCENT_RAMP_STEP_RISE_MAX,
-    ASCENT_RECEIVER_MARGIN,
     ASCENT_SHAFT_MIN_SIZE,
     ASCENT_SHAFT_SIZE,
     CLEARANCE_Z_MAX,
     CLEARANCE_Z_MIN,
     DEFAULT_WAVE_LEN,
+    PUSH_EXIT_GAP,
     Difficulty,
     TrajectoryParams,
     generate,
     max_gap_for,
+    unit_direction,
     wrap_angle,
 )
 from bhop_gen.layouts import (
@@ -178,9 +180,6 @@ def test_push_ascent_reserves_shaft(preset: Difficulty) -> None:
             assert segment.drop == pytest.approx(-params.ascent_height)
             assert segment.gap == pytest.approx(0.0)
             assert receiver.center[2] - entry.center[2] == pytest.approx(params.ascent_height)
-            # Vertical ascent: receiver is centred directly above the entry/shaft.
-            assert receiver.center[0] == pytest.approx(entry.center[0])
-            assert receiver.center[1] == pytest.approx(entry.center[1])
 
             assert shaft.min[2] == pytest.approx(entry.center[2])
             assert shaft.max[2] == pytest.approx(receiver.center[2] - receiver.size[2])
@@ -190,17 +189,43 @@ def test_push_ascent_reserves_shaft(preset: Difficulty) -> None:
             assert entry.center[2] < center[2] < receiver.center[2]
             assert ASCENT_SHAFT_MIN_SIZE - 1e-6 <= shaft.size[0] <= ASCENT_SHAFT_SIZE + 1e-6
             assert shaft.size[0] == pytest.approx(shaft.size[1])
-            assert receiver.size[0] >= shaft.size[0] + 2.0 * ASCENT_RECEIVER_MARGIN
-            assert receiver.size[1] >= shaft.size[1] + 2.0 * ASCENT_RECEIVER_MARGIN
-            assert shaft.min[0] >= receiver.aabb.min[0] + ASCENT_RECEIVER_MARGIN - 1e-9
-            assert shaft.max[0] <= receiver.aabb.max[0] - ASCENT_RECEIVER_MARGIN + 1e-9
-            assert shaft.min[1] >= receiver.aabb.min[1] + ASCENT_RECEIVER_MARGIN - 1e-9
-            assert shaft.max[1] <= receiver.aabb.max[1] - ASCENT_RECEIVER_MARGIN + 1e-9
+
+            # The receiver never covers the shaft exit: it is shifted forward
+            # along the push heading's dominant XY axis so its near edge keeps
+            # PUSH_EXIT_GAP from the shaft footprint.
+            direction = unit_direction(entry.heading)
+            axis = 0 if abs(direction[0]) >= abs(direction[1]) else 1
+            sign = 1.0 if direction[axis] >= 0.0 else -1.0
+            assert receiver.center[axis] - entry.center[axis] == pytest.approx(
+                sign * (shaft.size[axis] / 2.0 + PUSH_EXIT_GAP + receiver.size[axis] / 2.0)
+            )
+            assert receiver.center[1 - axis] == pytest.approx(entry.center[1 - axis])
+            assert receiver.size[axis] >= shaft.size[axis]
+            dx = max(
+                receiver.aabb.min[0] - shaft.max[0],
+                shaft.min[0] - receiver.aabb.max[0],
+                0.0,
+            )
+            dy = max(
+                receiver.aabb.min[1] - shaft.max[1],
+                shaft.min[1] - receiver.aabb.max[1],
+                0.0,
+            )
+            assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
+
+            # The prism above the shaft exit stays free of every solid.
+            prism = Aabb(
+                (shaft.min[0], shaft.min[1], shaft.max[2]),
+                (shaft.max[0], shaft.max[1], receiver.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z),
+            )
+            for platform in traj.platforms:
+                assert not overlap(prism, platform.aabb)
 
             for platform in traj.platforms:
                 assert not overlap(shaft, platform.aabb)
             for _, ramp in traj.ramps:
                 assert not overlap(shaft, ramp.aabb)
+                assert not overlap(prism, ramp.aabb)
             for other in shafts[:-1]:
                 assert not overlap(shaft, other)
             assert traj.bounds.contains(shaft)
@@ -313,7 +338,7 @@ def test_waves_off_is_identical_to_previous_output() -> None:
         )
     )
     assert hashlib.sha256(canonical.encode()).hexdigest() == (
-        "ffd75626c989961480908e34c57a9d270dc3f46b19342f20d7b06ea0bcdd4b1d"
+        "4df5f3a7a95badee38513cd720e57323db61485a17f7b2580910d0a28d9e1ee1"
     )
     assert traj.tiers == ()
     assert traj.ascents == ()

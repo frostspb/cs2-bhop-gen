@@ -169,11 +169,15 @@ def test_finish_entities_are_single_and_wired(preset: Difficulty) -> None:
         ]
         assert len(finish_triggers) == 1
         assert len(finish_destinations) == 1
-        # The destination lives in the finish room, far outside the playable bounds.
+        # The destination lives in the finish room, far outside the playable
+        # bounds on the X side with more safe-world headroom.
         origin = finish_destinations[0].get("origin")
         assert isinstance(origin, str)
         x = float(origin.split()[0])
-        assert x >= traj.bounds.max[0] + ROOM_CLEARANCE - 1e-6
+        assert (
+            x >= traj.bounds.max[0] + ROOM_CLEARANCE - 1e-6
+            or x <= traj.bounds.min[0] - ROOM_CLEARANCE + 1e-6
+        )
         # The room back-teleport targets the start platform.
         back_triggers = [
             entity
@@ -204,7 +208,11 @@ def test_rooms_are_clear_of_the_map(preset: Difficulty) -> None:
         base = base_slab(traj, volumes)
         assert base is not None
         base_box = Aabb.from_center_size(base.center, base.size)
-        slab_boxes = [Aabb.from_center_size(v.box.center, v.box.size) for v in volumes]
+        slab_boxes = [
+            Aabb.from_center_size(box.center, box.size)
+            for v in volumes
+            for box in v.boxes
+        ]
         for box in zone_boxes(traj):
             room_box = Aabb.from_center_size(box.center, box.size)
             for solid in solids:
@@ -258,7 +266,7 @@ def test_every_teleport_target_resolves_to_one_destination() -> None:
             assert len(destinations) == len(set(destinations))
             assert all(name.startswith("bh_") for name in destinations)
             assert set(targets) == set(destinations)
-            assert len(targets) == len(set(targets))
+            assert len(targets) >= len(destinations)
 
 
 # --- secrets ----------------------------------------------------------------
@@ -309,12 +317,13 @@ def test_secret_rooms_and_back_teleports(preset: Difficulty) -> None:
             secret = traj.secrets[zone.index]
             assert trigger.min == pytest.approx(secret.trigger_aabb.min, abs=1e-9)
             assert trigger.max == pytest.approx(secret.trigger_aabb.max, abs=1e-9)
-            # The room back-teleport destination is a checkpoint platform.
+            # The room back-teleport destination is a checkpoint platform,
+            # DESTINATION_HEIGHT above its top and inside its XY footprint.
             checkpoint = traj.platforms[secret.checkpoint_platform]
             back = zone.room.back_destination
-            assert back[0] == pytest.approx(checkpoint.center[0], abs=1e-9)
-            assert back[1] == pytest.approx(checkpoint.center[1], abs=1e-9)
-            assert back[2] == pytest.approx(checkpoint.center[2] + 0.0000305176, abs=1e-9)
+            assert checkpoint.aabb.min[0] - 1e-6 <= back[0] <= checkpoint.aabb.max[0] + 1e-6
+            assert checkpoint.aabb.min[1] - 1e-6 <= back[1] <= checkpoint.aabb.max[1] + 1e-6
+            assert back[2] == pytest.approx(checkpoint.center[2] + 32.0, abs=1e-9)
             # The room is a solid, open-top box clear of the map.
             boxes = room_boxes(zone.room)
             assert len(boxes) == 5

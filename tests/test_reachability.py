@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import math
 from functools import lru_cache
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,13 +21,19 @@ from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.mesh import Box
 from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.reachability import (
+    DESTINATION_HEIGHT_MAX,
+    DESTINATION_HEIGHT_MIN,
     FIRST_HOP_V_ENTRY,
     JUMP_VZ,
+    PUSH_EXIT_CLEARANCE_Z,
+    PUSH_EXIT_GAP_MAX,
     PUSH_REACH_MARGIN,
     RAMP_LANDING_MARGIN,
     REACH_MARGIN,
     SV_GRAVITY,
+    TELEPORT_TOP_CLEARANCE_MIN,
     V_ENTRY,
+    WORLD_SAFE_LIMIT,
     ReachabilityReport,
     Violation,
     apex_height,
@@ -35,6 +42,7 @@ from bhop_gen.geometry.reachability import (
     reach_limit,
     v_entry_for,
 )
+from bhop_gen.geometry.secrets import Secret
 from bhop_gen.geometry.trajectory import (
     DEFAULT_WAVE_LEN,
     Ascent,
@@ -122,7 +130,7 @@ def test_flight_time_solves_the_jump_parabola() -> None:
 
 def test_reach_limit_and_preset_entry_speeds() -> None:
     assert reach_limit(275.0, 0.0) == pytest.approx(275.0 * 0.755 * REACH_MARGIN)
-    assert reach_limit(275.0, 0.0) == pytest.approx(149.49, abs=1e-2)
+    assert reach_limit(275.0, 0.0) == pytest.approx(134.96, abs=1e-2)
     assert reach_limit(275.0, -64.0) is None
     assert v_entry_for("easy") == 245.0
     assert v_entry_for(Difficulty.MEDIUM) == 275.0
@@ -130,7 +138,7 @@ def test_reach_limit_and_preset_entry_speeds() -> None:
     assert v_entry_for(None) == V_ENTRY[Difficulty.MEDIUM]
     assert set(V_ENTRY) == set(Difficulty)
     assert FIRST_HOP_V_ENTRY == 250.0
-    assert REACH_MARGIN == 0.72
+    assert REACH_MARGIN == 0.65
 
 
 # --- rule 1: ballistic hop i -> i + 1 ---------------------------------------
@@ -164,14 +172,14 @@ def test_rule1_flags_a_gap_beyond_the_ballistic_reach() -> None:
 
 
 def test_rule1_uses_the_hard_first_hop_entry_speed() -> None:
-    # 140 u is beyond the 250 u/s warm-up reach (~136) but inside the 275 u/s one (~149).
+    # 130 u is beyond the 250 u/s warm-up reach (~123) but inside the 275 u/s one (~135).
     platforms = [
         _platform(0, (0.0, 0.0, 0.0)),
-        _platform(1, (652.0, 0.0, 0.0)),
-        _platform(2, (1304.0, 0.0, 0.0)),
+        _platform(1, (642.0, 0.0, 0.0)),
+        _platform(2, (1284.0, 0.0, 0.0)),
     ]
     report = check_trajectory(
-        _trajectory(platforms, [_flat_hop(0, 140.0), _flat_hop(1, 140.0)]),
+        _trajectory(platforms, [_flat_hop(0, 130.0), _flat_hop(1, 130.0)]),
         preset="medium",
     )
     assert _codes(report) == {"hop_unreachable": 1}
@@ -288,7 +296,8 @@ def test_rule3_ramp_landing_margin() -> None:
 
 def _push_fixture(height: float) -> Trajectory:
     entry = _platform(0, (0.0, 0.0, 0.0))
-    receiver = _platform(1, (0.0, 0.0, height))
+    # The receiver stands beside the shaft exit: 256 - 48 (half shaft) - 48 (gap).
+    receiver = _platform(1, (352.0, 0.0, height))
     shaft_height = height - receiver.size[2]
     shaft = Aabb.from_center_size(
         (0.0, 0.0, shaft_height / 2.0), (96.0, 96.0, shaft_height)
@@ -335,7 +344,8 @@ def test_rule4_reports_a_teleport_to_a_missing_destination(
     class _Volume:
         tier_index = 0
         checkpoint_platform = 99
-        box = Box((0.0, 0.0, 0.0), (16.0, 16.0, 16.0))
+        box = Box((0.0, 0.0, -200.0), (16.0, 16.0, 16.0))
+        boxes = (box,)
 
     monkeypatch.setattr(
         "bhop_gen.layouts.teleport_volumes", lambda trajectory: (_Volume(),)
@@ -537,3 +547,404 @@ def test_cli_writes_maps_that_only_have_margin_warnings(
     assert cli.main(["gen", "--name", "reach_t", "--out", str(out)]) == 0
     assert out.is_file()
     assert "reachability:" in capsys.readouterr().out
+
+
+# --- rule 4: layout clearances and destinations (new checks) -----------------
+
+
+def _offset_push_fixture(offset_x: float, height: float = 512.0) -> Trajectory:
+    """Push ascent whose receiver is shifted ``offset_x`` away from the shaft."""
+    entry = _platform(0, (0.0, 0.0, 0.0))
+    receiver = _platform(1, (offset_x, 0.0, height))
+    shaft_height = height - receiver.size[2]
+    shaft = Aabb.from_center_size(
+        (0.0, 0.0, shaft_height / 2.0), (96.0, 96.0, shaft_height)
+    )
+    segment = Segment(0, 1, 0.0, -height, 0.0, False, True)
+    tier = Tier(0, (0,), (0, 1), Ascent("push", 0, 0, shaft))
+    return _trajectory([entry, receiver], [segment], tiers=(tier,))
+
+
+def _isolate_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Silence the default generated layouts unless a test supplies its own."""
+    monkeypatch.setattr("bhop_gen.layouts.teleport_volumes", lambda trajectory: ())
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+
+
+def test_rule4_push_exit_clearance_and_gap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert PUSH_EXIT_GAP_MAX == 64.0
+    assert PUSH_EXIT_CLEARANCE_Z == 96.0
+    _isolate_layouts(monkeypatch)
+
+    # The receiver directly over the shaft blocks the exit prism and covers it.
+    covered = check_trajectory(_offset_push_fixture(0.0), preset="medium")
+    codes = _codes(covered)
+    assert codes == {
+        "push_exit_blocked": 1,
+        "push_receiver_covers_shaft": 1,
+    }
+    blocked = next(v for v in covered.violations if v.code == "push_exit_blocked")
+    assert blocked.severity == "error"
+    assert blocked.data["obstacle"] == "platform 1"
+    covers = next(
+        v for v in covered.violations if v.code == "push_receiver_covers_shaft"
+    )
+    assert covers.severity == "error"
+    assert covers.data["gap"] == pytest.approx(0.0)
+
+    # Shifting the receiver 32 u past the shaft (gap 32) clears the exit prism
+    # and stays inside the 64 u drift reach.
+    clean = check_trajectory(_offset_push_fixture(336.0), preset="medium")
+    assert clean.ok, clean.lines()
+
+    # Gap 96 u exceeds the 64 u drift reach.
+    far = check_trajectory(_offset_push_fixture(400.0), preset="medium")
+    assert _codes(far) == {"push_exit_gap": 1}
+    gap_violation = far.violations[0]
+    assert gap_violation.severity == "error"
+    assert gap_violation.data["gap"] == pytest.approx(96.0)
+    assert gap_violation.data["max"] == PUSH_EXIT_GAP_MAX
+
+
+def test_rule4_push_exit_blocked_by_architecture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _isolate_layouts(monkeypatch)
+    monkeypatch.setattr(
+        "bhop_gen.layouts.architecture_boxes",
+        lambda trajectory: (Box((0.0, 0.0, 500.0), (64.0, 64.0, 64.0)),),
+    )
+    report = check_trajectory(_offset_push_fixture(336.0), preset="medium")
+    assert _codes(report) == {"push_exit_blocked": 1}
+    violation = report.violations[0]
+    assert violation.severity == "error"
+    assert violation.data["obstacle"] == "base_slab"
+
+
+def _tier_volume(
+    tier_index: int,
+    checkpoint_platform: int,
+    destination: tuple[float, float, float],
+    *,
+    box: Box | None = None,
+    boxes: tuple[Box, ...] | None = None,
+):
+    values: dict[str, object] = {
+        "tier_index": tier_index,
+        "checkpoint_platform": checkpoint_platform,
+        "destination": destination,
+    }
+    if boxes is not None:
+        values["boxes"] = boxes
+    else:
+        values["box"] = box
+    return SimpleNamespace(**values)
+
+
+def _two_platform_trajectory() -> Trajectory:
+    return _trajectory(
+        [_platform(0, (0.0, 0.0, 0.0)), _platform(1, (600.0, 0.0, 0.0))],
+        [_flat_hop(0, 88.0)],
+    )
+
+
+def test_rule4_teleport_slab_clearance_and_boxes_attr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert TELEPORT_TOP_CLEARANCE_MIN == 160.0
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    trajectory = _two_platform_trajectory()
+
+    high = _tier_volume(
+        0,
+        0,
+        (0.0, 0.0, 16.0),
+        box=Box((0.0, 0.0, -150.0), (100.0, 100.0, 32.0)),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (high,)
+    )
+    report = check_trajectory(trajectory, preset="medium")
+    assert _codes(report) == {"teleport_slab_too_high": 1}
+    violation = report.violations[0]
+    assert violation.severity == "error"
+    assert violation.data["tier"] == 0
+    assert violation.data["top"] == pytest.approx(-134.0)
+    assert violation.data["limit"] == pytest.approx(-160.0)
+
+    # Slab top exactly at the -160 u limit is accepted.
+    boundary = _tier_volume(
+        0,
+        0,
+        (0.0, 0.0, 16.0),
+        box=Box((0.0, 0.0, -176.0), (100.0, 100.0, 32.0)),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (boundary,)
+    )
+    assert check_trajectory(trajectory, preset="medium").ok
+
+    # A volume exposing several trigger boxes via ``boxes`` is inspected box by box.
+    multi = _tier_volume(
+        0,
+        0,
+        (0.0, 0.0, 16.0),
+        boxes=(
+            Box((0.0, 0.0, -180.0), (100.0, 100.0, 32.0)),
+            Box((0.0, 0.0, -150.0), (100.0, 100.0, 32.0)),
+        ),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (multi,)
+    )
+    assert _codes(check_trajectory(trajectory, preset="medium")) == {
+        "teleport_slab_too_high": 1
+    }
+
+
+def test_rule4_tier_teleport_xy_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("bhop_gen.layouts.finish_zone", lambda trajectory: None)
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+
+    # Different tiers with overlapping XY trigger projections.
+    p0 = _platform(0, (0.0, 0.0, 0.0))
+    p1 = _platform(1, (5000.0, 0.0, 0.0))
+    tiers = (Tier(0, (), (0,)), Tier(1, (), (1,)))
+    trajectory = _trajectory([p0, p1], [], tiers=tiers)
+    first = _tier_volume(
+        0,
+        1,
+        (5000.0, 0.0, 16.0),
+        box=Box((10000.0, 0.0, -200.0), (100.0, 100.0, 32.0)),
+    )
+    second = _tier_volume(
+        1,
+        1,
+        (5000.0, 0.0, 16.0),
+        box=Box((10000.0, 0.0, -200.0), (100.0, 100.0, 32.0)),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (first, second)
+    )
+    report = check_trajectory(trajectory, preset="medium")
+    assert _codes(report) == {"tier_teleport_overlap": 1}
+    violation = report.violations[0]
+    assert violation.severity == "error"
+    assert violation.data["kind"] == "volume_volume"
+    assert {violation.data["tier"], violation.data["other_tier"]} == {0, 1}
+
+    # A tier's slab sitting under another tier's platform.
+    high_platform = _platform(1, (0.0, 0.0, 1000.0))
+    trajectory = _trajectory([p0, high_platform], [], tiers=tiers)
+    under = _tier_volume(
+        0,
+        1,
+        (0.0, 0.0, 1016.0),
+        box=Box((0.0, 0.0, -200.0), (100.0, 100.0, 32.0)),
+    )
+    other = _tier_volume(
+        1,
+        1,
+        (0.0, 0.0, 1016.0),
+        box=Box((5000.0, 0.0, -200.0), (100.0, 100.0, 32.0)),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (under, other)
+    )
+    report = check_trajectory(trajectory, preset="medium")
+    assert _codes(report) == {"tier_teleport_overlap": 1}
+    violation = report.violations[0]
+    assert violation.severity == "error"
+    assert violation.data["kind"] == "under_platform"
+    assert violation.data["tier"] == 0
+    assert violation.data["platform"] == 1
+
+
+def test_rule4_destination_height_and_floor_bounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert (DESTINATION_HEIGHT_MIN, DESTINATION_HEIGHT_MAX) == (16.0, 32.0)
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    trajectory = _two_platform_trajectory()
+
+    def run(destination: tuple[float, float, float]) -> ReachabilityReport:
+        volume = _tier_volume(
+            0,
+            0,
+            destination,
+            box=Box((10000.0, 0.0, -200.0), (32.0, 32.0, 32.0)),
+        )
+        monkeypatch.setattr(
+            "bhop_gen.layouts.teleport_volumes", lambda t: (volume,)
+        )
+        return check_trajectory(trajectory, preset="medium")
+
+    for z in (8.0, 40.0):
+        report = run((0.0, 0.0, z))
+        assert _codes(report) == {"destination_height": 1}
+        violation = report.violations[0]
+        assert violation.severity == "error"
+        assert violation.data["z"] == z
+        assert violation.data["floor"] == 0.0
+        assert violation.data["low"] == pytest.approx(16.0)
+        assert violation.data["high"] == pytest.approx(32.0)
+
+    for z in (16.0, 32.0):
+        assert run((0.0, 0.0, z)).ok
+
+    outside = run((1000.0, 0.0, 16.0))
+    assert _codes(outside) == {"destination_outside_floor": 1}
+    assert outside.violations[0].severity == "error"
+    assert outside.violations[0].data["kind"] == "tier"
+
+
+def test_rule4_destination_inside_trigger_teleport(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("bhop_gen.layouts.finish_zone", lambda trajectory: None)
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    p0 = _platform(0, (0.0, 0.0, 0.0))
+    p1 = _platform(1, (600.0, 0.0, 250.0))
+    tiers = (Tier(0, (), (0,)), Tier(1, (), (1,)))
+    trajectory = _trajectory([p0, p1], [], tiers=tiers)
+    far = _tier_volume(
+        0,
+        1,
+        (600.0, 0.0, 266.0),
+        box=Box((10000.0, 0.0, -200.0), (32.0, 32.0, 32.0)),
+    )
+    enclosing = _tier_volume(
+        1,
+        0,
+        (0.0, 0.0, 16.0),
+        box=Box((0.0, 0.0, 18.0), (200.0, 200.0, 64.0)),
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.teleport_volumes", lambda t: (far, enclosing)
+    )
+    report = check_trajectory(trajectory, preset="medium")
+    assert _codes(report) == {"destination_in_trigger": 1}
+    violation = report.violations[0]
+    assert violation.severity == "error"
+    assert violation.data["kind"] == "tier"
+    assert violation.data["tier"] == 1
+    assert violation.data["trigger"] == 1
+
+
+def test_rule4_room_destinations_and_back_destinations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trajectory = _two_platform_trajectory()
+    monkeypatch.setattr("bhop_gen.layouts.teleport_volumes", lambda t: ())
+
+    # Finish room: bad destination height and back destination off platform 0.
+    interior = Aabb.from_center_size((5000.0, 0.0, 128.0), (448.0, 448.0, 256.0))
+    room = SimpleNamespace(
+        interior=interior,
+        back_trigger=Box((5000.0, 100.0, 64.0), (128.0, 128.0, 128.0)),
+        back_destination=(5000.0, 0.0, 16.0),
+    )
+    finish = SimpleNamespace(
+        platform_index=1,
+        trigger=Box((600.0, 0.0, 64.0), (128.0, 128.0, 128.0)),
+        destination=(5000.0, 0.0, 8.0),
+        room=room,
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.finish_zone", lambda t: finish
+    )
+    monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda t: ())
+    report = check_trajectory(trajectory, preset="medium")
+    assert _codes(report) == {
+        "destination_height": 1,
+        "destination_outside_floor": 1,
+    }
+    height = next(v for v in report.violations if v.code == "destination_height")
+    assert height.data["kind"] == "finish_room"
+    outside = next(
+        v for v in report.violations if v.code == "destination_outside_floor"
+    )
+    assert outside.data["kind"] == "finish_back"
+    assert outside.data["platform"] == 0
+
+    # Secret room: destination outside the room interior, back destination clean.
+    monkeypatch.setattr("bhop_gen.layouts.finish_zone", lambda t: None)
+    secret_trajectory = _trajectory(
+        list(trajectory.platforms),
+        list(trajectory.segments),
+        secrets=(
+            Secret(
+                segment_index=0,
+                box=Aabb.from_center_size((1000.0, 0.0, 0.0), (64.0, 64.0, 64.0)),
+                trigger_aabb=Aabb.from_center_size((1000.0, 0.0, 0.0), (32.0, 32.0, 32.0)),
+                checkpoint_platform=1,
+            ),
+        ),
+    )
+    secret_room = SimpleNamespace(
+        interior=interior,
+        back_trigger=Box((5000.0, 100.0, 64.0), (128.0, 128.0, 128.0)),
+        back_destination=(600.0, 0.0, 30.0),
+    )
+    zone = SimpleNamespace(
+        index=0,
+        source_platform=99,
+        trigger=Box((600.0, 0.0, -200.0), (32.0, 32.0, 32.0)),
+        destination=(6000.0, 0.0, 16.0),
+        room=secret_room,
+    )
+    monkeypatch.setattr(
+        "bhop_gen.layouts.secret_zones", lambda t: (zone,)
+    )
+    report = check_trajectory(secret_trajectory, preset="medium")
+    assert _codes(report) == {"destination_outside_floor": 1}
+    assert report.violations[0].data["kind"] == "secret_room"
+
+
+def test_rule4_room_outside_safe_perimeter_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert WORLD_SAFE_LIMIT == 24576.0
+    _isolate_layouts(monkeypatch)
+
+    # Room support beyond the safe world perimeter.
+    monkeypatch.setattr(
+        "bhop_gen.layouts.room_supports",
+        lambda trajectory: (
+            Box((WORLD_SAFE_LIMIT + 16.0, 0.0, 0.0), (64.0, 64.0, 64.0)),
+        ),
+    )
+    report = check_trajectory(_two_platform_trajectory(), preset="medium")
+    assert _codes(report) == {"room_outside_safe_perimeter": 1}
+    violation = report.violations[0]
+    assert violation.severity == "warning"
+    assert not report.blocks_compile
+    assert violation.data["item"] == "room support 0"
+
+    # Room boxes beyond the safe world perimeter via a finish room.
+    monkeypatch.setattr("bhop_gen.layouts.room_supports", lambda t: ())
+    interior = Aabb.from_center_size(
+        (WORLD_SAFE_LIMIT + 100.0, 0.0, 128.0), (448.0, 448.0, 256.0)
+    )
+    room = SimpleNamespace(
+        interior=interior,
+        back_trigger=Box(
+            (WORLD_SAFE_LIMIT + 100.0 - 150.0, 0.0, 64.0), (128.0, 128.0, 128.0)
+        ),
+        back_destination=(0.0, 0.0, 16.0),
+    )
+    finish = SimpleNamespace(
+        platform_index=1,
+        trigger=Box((600.0, 0.0, 64.0), (128.0, 128.0, 128.0)),
+        destination=(WORLD_SAFE_LIMIT + 100.0, 0.0, 16.0),
+        room=room,
+    )
+    monkeypatch.setattr("bhop_gen.layouts.finish_zone", lambda t: finish)
+    report = check_trajectory(_two_platform_trajectory(), preset="medium")
+    assert _codes(report) == {"room_outside_safe_perimeter": 5}
+    assert all(v.severity == "warning" for v in report.violations)
+    assert not report.blocks_compile

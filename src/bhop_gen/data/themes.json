@@ -16,7 +16,7 @@
       },
       "light": {
         "color": "255 255 255",
-        "brightness": "1.0",
+        "brightness": "0.7",
         "skyintensity": "1.0"
       }
     },
@@ -34,7 +34,7 @@
       },
       "light": {
         "color": "255 255 255",
-        "brightness": "1.0",
+        "brightness": "0.7",
         "skyintensity": "1.0"
       }
     },
@@ -52,7 +52,7 @@
       },
       "light": {
         "color": "255 255 255",
-        "brightness": "1.0",
+        "brightness": "0.7",
         "skyintensity": "1.0"
       }
     },
@@ -70,7 +70,7 @@
       },
       "light": {
         "color": "255 255 255",
-        "brightness": "1.0",
+        "brightness": "0.7",
         "skyintensity": "1.0"
       }
     }

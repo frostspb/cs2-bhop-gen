@@ -10,6 +10,7 @@ from bhop_gen.geometry.aabb import Aabb, overlap
 from bhop_gen.geometry.ballistics import PUSH_REACH_MARGIN
 from bhop_gen.geometry.mesh import Box, fmt_float
 from bhop_gen.geometry.ramps import GRAVITY
+from bhop_gen.geometry.reachability import TELEPORT_TOP_CLEARANCE_MIN, WORLD_SAFE_LIMIT
 from bhop_gen.geometry.trajectory import (
     ASCENT_RECEIVER_MARGIN,
     Ascent,
@@ -28,7 +29,12 @@ from bhop_gen.themes import (
 )
 
 SPAWN_HEIGHT: float = 0.4147644043  # player origin above the platform top
-DESTINATION_HEIGHT: float = 0.0000305176  # teleport destination above the top
+#: Teleport destinations sit this far above their floor (16..32 u is the
+#: validator's accepted band; 32 is the top of it).
+DESTINATION_HEIGHT: float = 32.0
+#: Offset of the destination in the unmodified Hammer template (documentation
+#: only: the generator now uses :data:`DESTINATION_HEIGHT`).
+TEMPLATE_DESTINATION_HEIGHT: float = 0.0000305176
 TELEPORT_MARGIN: float = 1024.0
 TELEPORT_LOW_Z: float = -1024.0
 TELEPORT_HIGH_Z: float = -64.0
@@ -86,6 +92,10 @@ ROOM_BACK_TRIGGER_SIZE: Tuple[float, float, float] = (128.0, 128.0, 128.0)
 #: Padding the base slab keeps around every room's outer footprint, so a room
 #: support block always stands inset on the slab instead of on its edge.
 ROOM_SUPPORT_MARGIN: float = 256.0
+#: Room support posts: four square corner posts per room, inset from the room's
+#: outer footprint and running from the floor underside down to the base slab.
+ROOM_POST_SIZE: float = 96.0
+ROOM_POST_INSET: float = 32.0
 
 #: Legacy room material override; Stage 3.5 themes supply ``theme.room``.
 ROOM_MATERIAL: str | None = None
@@ -223,8 +233,7 @@ def linear_map(
     return document
 
 
-TELEPORT_FLOOR_DROP: float = 512.0  # trigger bottom sits this far below the trajectory bounds
-TELEPORT_TOP_OFFSET: float = 16.0  # trigger top sits this far below the lowest platform top
+
 
 
 def _angles_string(heading: float) -> str:
@@ -243,15 +252,23 @@ class PushTriggerSpec:
 def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec:
     """Vertical ballistic push settings for a ``push`` :class:`Ascent`.
 
-    A push shaft is always vertical: the receiving platform is centred directly
-    above the entry/shaft footprint with ``ASCENT_RECEIVER_MARGIN`` clearance on
-    every side, so the launch direction is always :data:`PUSHDIR_UP`.  The
-    required vertical speed makes the ballistic reach cover the rise with the
-    validator's margin: ``reach = speed^2 / (2 g) >= ascent_height *
+    A push shaft is always vertical: the launch direction is :data:`PUSHDIR_UP`
+    and the receiving platform is *not* above the shaft (a straight-up launch
+    would hit its underside), it is shifted forward so its nearest edge keeps a
+    horizontal gap from the shaft footprint.  This validates that geometry: the
+    receiver must sit above the shaft exit and the axis-wise gap between the
+    shaft footprint and the receiver must satisfy
+    ``0 < gap <= PUSH_EXIT_GAP_MAX`` (the validator's ``PUSH_EXIT_GAP_MAX``),
+    the generator's ``PUSH_EXIT_GAP`` being the nominal value.
+
+    The required vertical speed makes the ballistic reach cover the rise with
+    the validator's margin: ``reach = speed^2 / (2 g) >= ascent_height *
     PUSH_REACH_MARGIN`` with CS2 gravity ``g = 800 u/s^2``, so
     ``speed = ceil(sqrt(2 * g * ascent_height * PUSH_REACH_MARGIN))``; the
     integer speed is clamped to ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.
     """
+    from bhop_gen.geometry.reachability import PUSH_EXIT_GAP_MAX  # noqa: PLC0415 - validator owns the bound
+
     if ascent.kind != "push" or ascent.shaft_aabb is None:
         raise ValueError("push_trigger_spec requires a push ascent with a shaft_aabb")
     segment = trajectory.segments[ascent.receiving_segment]
@@ -261,36 +278,38 @@ def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec
     height = receiver.center[2] - entry.center[2]
     if height <= 0:
         raise ValueError(f"push ascent height must be > 0, got {height!r}")
-    margin = ASCENT_RECEIVER_MARGIN
-    covered = (
-        receiver.center[0] - receiver.size[0] / 2.0 + margin <= shaft.min[0]
-        and shaft.max[0] <= receiver.center[0] + receiver.size[0] / 2.0 - margin
-        and receiver.center[1] - receiver.size[1] / 2.0 + margin <= shaft.min[1]
-        and shaft.max[1] <= receiver.center[1] + receiver.size[1] / 2.0 - margin
-    )
-    if not covered:
+    if receiver.aabb.min[2] < shaft.max[2] - 1e-9:
         raise ValueError(
-            "push shaft footprint must be inside the receiving platform with "
-            f"{margin} margin"
+            "push receiver must sit above the shaft exit: receiver bottom "
+            f"{receiver.aabb.min[2]} is below shaft top {shaft.max[2]}"
+        )
+    dx = max(
+        receiver.aabb.min[0] - shaft.max[0],
+        shaft.min[0] - receiver.aabb.max[0],
+        0.0,
+    )
+    dy = max(
+        receiver.aabb.min[1] - shaft.max[1],
+        shaft.min[1] - receiver.aabb.max[1],
+        0.0,
+    )
+    gap = sqrt(dx * dx + dy * dy)
+    if gap <= 1e-6:
+        raise ValueError(
+            "push receiver must not cover the shaft exit footprint (gap 0)"
+        )
+    if gap > PUSH_EXIT_GAP_MAX + 1e-9:
+        raise ValueError(
+            f"push shaft-to-receiver gap {gap:.1f} u exceeds PUSH_EXIT_GAP_MAX "
+            f"{PUSH_EXIT_GAP_MAX:.0f} u"
         )
     required = sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN)
     speed = min(PUSH_SPEED_MAX, max(PUSH_SPEED_MIN, int(ceil(required - 1e-9))))
     return PushTriggerSpec(direction=PUSHDIR_UP, speed=speed)
 
 
-@dataclass(frozen=True)
-class TeleportVolume:
-    """Per-tier fall teleport volume wired to one destination entity."""
-
-    tier_index: int
-    targetname: str
-    checkpoint_platform: int
-    heading: float
-    destination: Tuple[float, float, float]
-    box: Box
-
-
 def _volume_tiers(trajectory: Trajectory) -> Tuple[Tier, ...]:
+    """Tiers used for fall catchers (one whole-map tier when untiered)."""
     if trajectory.tiers:
         return trajectory.tiers
     return (
@@ -303,20 +322,210 @@ def _volume_tiers(trajectory: Trajectory) -> Tuple[Tier, ...]:
     )
 
 
+@dataclass(frozen=True)
+class TeleportVolume:
+    """Per-tier fall teleport volumes wired to one destination entity.
+
+    ``boxes`` are the emitted ``trigger_teleport`` brushes (one per free
+    axis-aligned rectangle of the tier's margin-expanded footprint). ``box``
+    is their union AABB and exists for reporting only; emission must iterate
+    ``boxes``.
+    """
+
+    tier_index: int
+    targetname: str
+    checkpoint_platform: int
+    heading: float
+    destination: Tuple[float, float, float]
+    boxes: Tuple[Box, ...]
+
+    @property
+    def box(self) -> Box:
+        """Union AABB of :attr:`boxes` (reporting only)."""
+        union = Aabb.from_center_size(self.boxes[0].center, self.boxes[0].size)
+        for item in self.boxes[1:]:
+            union = union.union(Aabb.from_center_size(item.center, item.size))
+        return Box(center=union.center, size=union.size)
+
+
+#: Smallest leftover rectangle kept when splitting a tier's catcher footprint.
+TELEPORT_SPLIT_MIN: float = 64.0
+#: A nudged destination stays at least this far inside its platform edge.
+DESTINATION_EDGE_INSET: float = 16.0
+
+_EPS: float = 1e-6
+
+
+def _finish_trigger_box(trajectory: Trajectory) -> Box | None:
+    """The finish ``trigger_teleport`` brush, or ``None`` without a finish."""
+    index = trajectory.finish_platform
+    if index is None or index >= len(trajectory.platforms):
+        return None
+    platform = trajectory.platforms[index]
+    size = (
+        min(FINISH_TRIGGER_SIZE[0], platform.size[0]),
+        min(FINISH_TRIGGER_SIZE[1], platform.size[1]),
+        FINISH_TRIGGER_SIZE[2],
+    )
+    return Box(
+        center=(
+            platform.center[0],
+            platform.center[1],
+            platform.center[2] + size[2] / 2.0,
+        ),
+        size=size,
+    )
+
+
+def _platform_trigger_boxes(trajectory: Trajectory) -> Tuple[Aabb, ...]:
+    """Triggers standing on platform tops (finish + secret source volumes)."""
+    boxes: list[Aabb] = []
+    finish = _finish_trigger_box(trajectory)
+    if finish is not None:
+        boxes.append(Aabb.from_center_size(finish.center, finish.size))
+    boxes.extend(secret.trigger_aabb for secret in trajectory.secrets)
+    return tuple(boxes)
+
+
+def _nudge_destination(
+    center: Tuple[float, float],
+    floor_z: float,
+    floor_aabb: Aabb,
+    triggers: Tuple[Aabb, ...] | list[Aabb],
+) -> Tuple[float, float, float]:
+    """Destination point inside ``floor_aabb`` XY and outside every trigger.
+
+    Starts at ``center`` and, when that point lies inside a
+    ``trigger_teleport``, walks a small grid toward the platform edges (staying
+    ``DESTINATION_EDGE_INSET`` inside) until a free point is found.
+    """
+    z = floor_z + DESTINATION_HEIGHT
+    half_x = floor_aabb.size[0] / 2.0
+    half_y = floor_aabb.size[1] / 2.0
+    inset_x = min(DESTINATION_EDGE_INSET, half_x / 2.0)
+    inset_y = min(DESTINATION_EDGE_INSET, half_y / 2.0)
+    step_x = half_x - inset_x
+    step_y = half_y - inset_y
+    candidates = [(center[0], center[1])]
+    for fraction in (0.5, 1.0):
+        for fx, fy in (
+            (1.0, 0.0),
+            (-1.0, 0.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (1.0, 1.0),
+            (1.0, -1.0),
+            (-1.0, 1.0),
+            (-1.0, -1.0),
+        ):
+            candidates.append(
+                (center[0] + fx * fraction * step_x, center[1] + fy * fraction * step_y)
+            )
+    for x, y in candidates:
+        if not (
+            floor_aabb.min[0] - _EPS <= x <= floor_aabb.max[0] + _EPS
+            and floor_aabb.min[1] - _EPS <= y <= floor_aabb.max[1] + _EPS
+        ):
+            continue
+        point = (x, y, z)
+        if any(trigger.contains_point(point, _EPS) for trigger in triggers):
+            continue
+        return point
+    return (center[0], center[1], z)
+
+
+def _split_xy_rectangles(
+    container: Tuple[float, float, float, float],
+    obstacles: Tuple[Tuple[float, float, float, float], ...],
+) -> Tuple[Tuple[float, float, float, float], ...]:
+    """Split ``container`` (x0, y0, x1, y1) minus ``obstacles`` into rectangles.
+
+    Uses a coordinate grid through every obstacle edge, keeps the free cells
+    and greedily merges them along rows and then columns. Rectangles may touch
+    an obstacle edge but never overlap one.
+    """
+    low_x, low_y, high_x, high_y = container
+    xs = {low_x, high_x}
+    ys = {low_y, high_y}
+    clipped: list[Tuple[float, float, float, float]] = []
+    for obs_x0, obs_y0, obs_x1, obs_y1 in obstacles:
+        x0 = max(obs_x0, low_x)
+        x1 = min(obs_x1, high_x)
+        y0 = max(obs_y0, low_y)
+        y1 = min(obs_y1, high_y)
+        if x1 - x0 <= _EPS or y1 - y0 <= _EPS:
+            continue
+        clipped.append((x0, y0, x1, y1))
+        xs.update((x0, x1))
+        ys.update((y0, y1))
+    xs_sorted = sorted(xs)
+    ys_sorted = sorted(ys)
+    cells: set[Tuple[int, int]] = set()
+    for i in range(len(xs_sorted) - 1):
+        for j in range(len(ys_sorted) - 1):
+            mid_x = (xs_sorted[i] + xs_sorted[i + 1]) / 2.0
+            mid_y = (ys_sorted[j] + ys_sorted[j + 1]) / 2.0
+            if any(
+                x0 + _EPS < mid_x < x1 - _EPS and y0 + _EPS < mid_y < y1 - _EPS
+                for x0, y0, x1, y1 in clipped
+            ):
+                continue
+            cells.add((i, j))
+    rects: list[list[float]] = []
+    for j in range(len(ys_sorted) - 1):
+        i = 0
+        while i < len(xs_sorted) - 1:
+            if (i, j) not in cells:
+                i += 1
+                continue
+            k = i
+            while (k + 1, j) in cells:
+                k += 1
+            rects.append(
+                [xs_sorted[i], ys_sorted[j], xs_sorted[k + 1], ys_sorted[j + 1]]
+            )
+            i = k + 1
+    merged = True
+    while merged:
+        merged = False
+        for a in range(len(rects)):
+            for b in range(a + 1, len(rects)):
+                first, second = rects[a], rects[b]
+                if first[0] != second[0] or first[2] != second[2]:
+                    continue
+                if abs(first[3] - second[1]) <= _EPS:
+                    first[3] = second[3]
+                elif abs(second[3] - first[1]) <= _EPS:
+                    first[1] = second[1]
+                else:
+                    continue
+                rects.pop(b)
+                merged = True
+                break
+            if merged:
+                break
+    kept = [
+        rect
+        for rect in rects
+        if rect[2] - rect[0] >= TELEPORT_SPLIT_MIN - _EPS
+        and rect[3] - rect[1] >= TELEPORT_SPLIT_MIN - _EPS
+    ]
+    return tuple(tuple(rect) for rect in (kept or rects))
+
+
 def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
     """One fall teleport volume + destination target per tier.
 
-    XY of each volume is the tier AABB expanded by ``TELEPORT_MARGIN`` so a
-    fall from any tier platform is caught.  In Z the volume is the highest
-    free slab (32 u, falling back to thinner slabs) below the tier's solids
-    that intersects no platform, ramp, push-trigger shaft or previously
-    placed teleport volume; the preferred band starts at
-    ``tier_bottom - TELEPORT_FLOOR_DROP`` and deeper space is used when
-    stacked tiers block it.  Tiers are placed highest-solids first and a
-    later slab must stay strictly below any already placed slab whose XY it
-    overlaps, so a higher tier's catcher is always hit before a lower tier's.
-    The destination sits on the first checkpoint platform owned by the tier
-    (platform 0 for tier 0) facing that platform's leaving-segment heading.
+    XY of each volume is the tier AABB expanded by ``TELEPORT_MARGIN`` minus the
+    margin-expanded XY footprints of every *other* tier, split into a few
+    non-overlapping axis-aligned rectangles. In Z every rectangle takes the
+    highest free slab (32 u, falling back to thinner slabs) whose top sits
+    ``TELEPORT_TOP_CLEARANCE_MIN`` below both the tier bottom and its lowest
+    platform top, and that intersects no platform, ramp, push-trigger shaft or
+    previously placed teleport volume; deeper space is used when the preferred
+    band is blocked. The destination sits ``DESTINATION_HEIGHT`` above the first
+    checkpoint platform owned by the tier (platform 0 for tier 0), facing that
+    platform's leaving-segment heading and nudged off any triggering volume.
     """
     if not trajectory.platforms:
         raise ValueError("trajectory must contain at least one platform")
@@ -328,7 +537,6 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
             solids.append(ascent.shaft_aabb)
     obstacles = list(solids)
     placed: list[Aabb] = []
-    volumes: dict[int, TeleportVolume] = {}
     checkpoints = set(trajectory.checkpoints)
     max_thickness = max(TELEPORT_SLAB_THICKNESSES)
     min_thickness = min(TELEPORT_SLAB_THICKNESSES)
@@ -336,7 +544,7 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
     # Tier geometry first; placement order is highest tier solids first so that
     # where tier footprints overlap in XY a higher tier's catcher stays above a
     # lower tier's catcher, never the other way round.
-    tier_bounds: list[Tuple[Tier, float, float, float, float, float, float]] = []
+    tier_geometry: list[Tuple[Tier, Aabb]] = []
     for tier in _volume_tiers(trajectory):
         segment_set = set(tier.segments)
         tier_boxes = [trajectory.platforms[index].aabb for index in tier.platforms]
@@ -348,55 +556,72 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
         bounds = tier_boxes[0]
         for item in tier_boxes[1:]:
             bounds = bounds.union(item)
-        low_x = bounds.min[0] - TELEPORT_MARGIN
-        high_x = bounds.max[0] + TELEPORT_MARGIN
-        low_y = bounds.min[1] - TELEPORT_MARGIN
-        high_y = bounds.max[1] + TELEPORT_MARGIN
-        tier_bottom = min(item.min[2] for item in tier_boxes)
-        lowest_top = min(trajectory.platforms[index].center[2] for index in tier.platforms)
-        tier_bounds.append((tier, low_x, high_x, low_y, high_y, tier_bottom, lowest_top))
+        tier_geometry.append((tier, bounds))
 
-    for tier, low_x, high_x, low_y, high_y, tier_bottom, lowest_top in sorted(
-        tier_bounds, key=lambda item: (-item[5], item[0].index)
-    ):
-        upper_z = min(
-            lowest_top - TELEPORT_TOP_OFFSET,
-            tier_bottom - TELEPORT_TOP_OFFSET,
+    provisional: dict[int, Tuple[Tuple[Box, ...], int]] = {}
+    for tier, bounds in sorted(tier_geometry, key=lambda item: (-item[1].min[2], item[0].index)):
+        other_footprints = tuple(
+            (
+                other_bounds.min[0] - TELEPORT_MARGIN,
+                other_bounds.min[1] - TELEPORT_MARGIN,
+                other_bounds.max[0] + TELEPORT_MARGIN,
+                other_bounds.max[1] + TELEPORT_MARGIN,
+            )
+            for other_tier, other_bounds in tier_geometry
+            if other_tier.index != tier.index
         )
-        # The preferred band is [tier_bottom - 512, tier_bottom - 16]; stacked
-        # waves can occupy all of it in overlapping XY, so scan further down
-        # until below every obstacle if necessary.
-        deep_floor = min(item.min[2] for item in obstacles) - max_thickness - TELEPORT_SLAB_STEP
+        container = (
+            bounds.min[0] - TELEPORT_MARGIN,
+            bounds.min[1] - TELEPORT_MARGIN,
+            bounds.max[0] + TELEPORT_MARGIN,
+            bounds.max[1] + TELEPORT_MARGIN,
+        )
+        rectangles = _split_xy_rectangles(container, other_footprints)
 
-        chosen: Aabb | None = None
-        z = upper_z
-        while z - min_thickness >= deep_floor - 1e-9:
-            for thickness in TELEPORT_SLAB_THICKNESSES:
-                if z - thickness < deep_floor - 1e-9:
-                    continue
-                candidate = Aabb((low_x, low_y, z - thickness), (high_x, high_y, z))
-                if any(overlap(candidate, item) for item in obstacles):
-                    continue
-                if any(
-                    candidate.max[2] > other.min[2] + 1e-9
-                    for other in placed
-                    if candidate.min[0] < other.max[0]
-                    and other.min[0] < candidate.max[0]
-                    and candidate.min[1] < other.max[1]
-                    and other.min[1] < candidate.max[1]
-                ):
-                    continue
-                chosen = candidate
-                break
-            if chosen is not None:
-                break
-            z -= TELEPORT_SLAB_STEP
-        if chosen is None:
+        lowest_top = min(trajectory.platforms[index].center[2] for index in tier.platforms)
+        upper_z = min(lowest_top, bounds.min[2]) - TELEPORT_TOP_CLEARANCE_MIN
+        # Scan downward from the preferred band until below every obstacle; a
+        # rectangle whose column is fully blocked is dropped, and a tier with no
+        # usable rectangle at all is an error.
+        deep_floor = (
+            min(upper_z, min(item.min[2] for item in obstacles))
+            - max_thickness
+            - TELEPORT_SLAB_STEP
+        )
+        tier_boxes_out: list[Box] = []
+        for low_x, low_y, high_x, high_y in rectangles:
+            chosen: Aabb | None = None
+            z = upper_z
+            while z - min_thickness >= deep_floor - 1e-9:
+                for thickness in TELEPORT_SLAB_THICKNESSES:
+                    if z - thickness < deep_floor - 1e-9:
+                        continue
+                    candidate = Aabb((low_x, low_y, z - thickness), (high_x, high_y, z))
+                    if any(overlap(candidate, item) for item in obstacles):
+                        continue
+                    if any(
+                        candidate.max[2] > other.min[2] + 1e-9
+                        for other in placed
+                        if candidate.min[0] < other.max[0]
+                        and other.min[0] < candidate.max[0]
+                        and candidate.min[1] < other.max[1]
+                        and other.min[1] < candidate.max[1]
+                    ):
+                        continue
+                    chosen = candidate
+                    break
+                if chosen is not None:
+                    break
+                z -= TELEPORT_SLAB_STEP
+            if chosen is None:
+                continue
+            obstacles.append(chosen)
+            placed.append(chosen)
+            tier_boxes_out.append(Box(center=chosen.center, size=chosen.size))
+        if not tier_boxes_out:
             raise ValueError(
                 f"no free teleport slab for tier {tier.index} below Z {upper_z:.1f}"
             )
-        obstacles.append(chosen)
-        placed.append(chosen)
 
         owned = set(tier.platforms)
         checkpoint_platform = next(
@@ -405,20 +630,33 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
         )
         if checkpoint_platform not in checkpoints and trajectory.checkpoints:
             checkpoint_platform = tier.platforms[0]
+        provisional[tier.index] = (tuple(tier_boxes_out), checkpoint_platform)
+
+    # Destinations are resolved last so they can dodge every emitted trigger.
+    trigger_boxes: list[Aabb] = [
+        Aabb.from_center_size(box.center, box.size)
+        for boxes, _ in provisional.values()
+        for box in boxes
+    ]
+    trigger_boxes.extend(_platform_trigger_boxes(trajectory))
+
+    volumes: dict[int, TeleportVolume] = {}
+    for tier_index in sorted(provisional):
+        tier_boxes, checkpoint_platform = provisional[tier_index]
         checkpoint = trajectory.platforms[checkpoint_platform]
-        destination = (
-            checkpoint.center[0],
-            checkpoint.center[1],
-            checkpoint.center[2] + DESTINATION_HEIGHT,
+        destination = _nudge_destination(
+            (checkpoint.center[0], checkpoint.center[1]),
+            checkpoint.center[2],
+            checkpoint.aabb,
+            trigger_boxes,
         )
-        targetname = f"bh_tp_tier_{tier.index}"
-        volumes[tier.index] = TeleportVolume(
-            tier_index=tier.index,
-            targetname=targetname,
+        volumes[tier_index] = TeleportVolume(
+            tier_index=tier_index,
+            targetname=f"bh_tp_tier_{tier_index}",
             checkpoint_platform=checkpoint_platform,
             heading=checkpoint.heading,
             destination=destination,
-            box=Box(center=chosen.center, size=chosen.size),
+            boxes=tier_boxes,
         )
     return tuple(volumes[index] for index in sorted(volumes))
 
@@ -607,11 +845,16 @@ def _room(
         (center[0], center[1], floor_z + ROOM_SIZE[2] / 2.0),
         (ROOM_SIZE[0] - 2.0 * ROOM_WALL, ROOM_SIZE[1] - 2.0 * ROOM_WALL, ROOM_SIZE[2]),
     )
-    destination = (center[0], center[1], floor_z + DESTINATION_HEIGHT)
     back_x = center[0] - (ROOM_SIZE[0] / 2.0 - ROOM_WALL - ROOM_BACK_TRIGGER_SIZE[0] / 2.0 - 16.0)
     back_trigger = Box(
         center=(back_x, center[1], floor_z + ROOM_BACK_TRIGGER_SIZE[2] / 2.0),
         size=ROOM_BACK_TRIGGER_SIZE,
+    )
+    destination = _nudge_destination(
+        (center[0], center[1]),
+        floor_z,
+        interior,
+        (Aabb.from_center_size(back_trigger.center, back_trigger.size),),
     )
     return Room(
         interior,
@@ -639,16 +882,53 @@ class FinishZone:
 def _room_row_origin(trajectory: Trajectory) -> Tuple[float, float, float]:
     """``(first room centre X, centre Y, floor Z)`` for the finish/secret room row.
 
-    Rooms are laid out along +X, ``ROOM_CLEARANCE`` beyond the playable bounds so
-    they never drag the sun/sky or touch the map; the floor sits at the top of the
-    playable bounds.  The finish room, when present, occupies the first slot.
+    Rooms are laid out in a row along X on whichever side of the playable
+    bounds (+X or -X) has more headroom inside ``+-WORLD_SAFE_LIMIT``, starting
+    ``ROOM_CLEARANCE`` beyond the bounds so they never drag the sun/sky or touch
+    the map; the floor sits at the top of the playable bounds. Y is centred on
+    the bounds and clamped into the safe perimeter. Raises ``ValueError`` when
+    the room row cannot fit inside the safe world on either side.
     """
     bounds = trajectory.bounds
-    return (
-        bounds.max[0] + ROOM_CLEARANCE + ROOM_SIZE[0] / 2.0,
-        bounds.center[1],
-        bounds.max[2],
+    room_count = 0
+    finish_index = trajectory.finish_platform
+    if finish_index is not None and finish_index < len(trajectory.platforms):
+        room_count += 1
+    room_count += len(trajectory.secrets)
+    room_count = max(1, room_count)
+    stride = ROOM_SIZE[0] + ROOM_GAP
+    row_span = ROOM_SIZE[0] + (room_count - 1) * stride
+    half_y = ROOM_SIZE[1] / 2.0
+    if half_y > WORLD_SAFE_LIMIT:
+        raise ValueError(
+            f"room depth {ROOM_SIZE[1]:.0f} u does not fit inside +-{WORLD_SAFE_LIMIT:.0f} u Y"
+        )
+    center_y = min(
+        max(bounds.center[1], -WORLD_SAFE_LIMIT + half_y),
+        WORLD_SAFE_LIMIT - half_y,
     )
+    plus_headroom = WORLD_SAFE_LIMIT - (
+        bounds.max[0] + ROOM_CLEARANCE + row_span
+    )
+    minus_headroom = (
+        bounds.min[0] - ROOM_CLEARANCE - row_span
+    ) + WORLD_SAFE_LIMIT
+    if plus_headroom < 0.0 and minus_headroom < 0.0:
+        raise ValueError(
+            f"{room_count} finish/secret room(s) need {row_span:.0f} u beyond the "
+            f"trajectory X bounds ({bounds.min[0]:.0f}..{bounds.max[0]:.0f}) but the "
+            f"world safe perimeter is +-{WORLD_SAFE_LIMIT:.0f} u"
+        )
+    if plus_headroom >= minus_headroom:
+        origin_x = bounds.max[0] + ROOM_CLEARANCE + ROOM_SIZE[0] / 2.0
+    else:
+        origin_x = (
+            bounds.min[0]
+            - ROOM_CLEARANCE
+            - ROOM_SIZE[0] / 2.0
+            - (room_count - 1) * stride
+        )
+    return (origin_x, center_y, bounds.max[2])
 
 
 def finish_zone(trajectory: Trajectory) -> FinishZone | None:
@@ -656,33 +936,22 @@ def finish_zone(trajectory: Trajectory) -> FinishZone | None:
 
     The ``trigger_teleport`` volume is centred on the finish platform top and
     sized so it stays inside the platform footprint; the destination room sits
-    ``ROOM_CLEARANCE`` to the +X side of the playable bounds, its floor level
-    with the top of the playable bounds.  The room back-teleport targets the
-    start platform, so a finished run can be restarted.
+    ``ROOM_CLEARANCE`` beyond the playable bounds on the X side with more safe
+    headroom, its floor level with the top of the playable bounds.  The room
+    back-teleport targets the start platform, so a finished run can be restarted.
     """
     index = trajectory.finish_platform
     if index is None or index >= len(trajectory.platforms):
         return None
-    platform = trajectory.platforms[index]
-    size = (
-        min(FINISH_TRIGGER_SIZE[0], platform.size[0]),
-        min(FINISH_TRIGGER_SIZE[1], platform.size[1]),
-        FINISH_TRIGGER_SIZE[2],
-    )
-    trigger = Box(
-        center=(
-            platform.center[0],
-            platform.center[1],
-            platform.center[2] + size[2] / 2.0,
-        ),
-        size=size,
-    )
+    trigger = _finish_trigger_box(trajectory)
+    assert trigger is not None
     origin_x, origin_y, floor_z = _room_row_origin(trajectory)
     start = trajectory.platforms[0]
-    back_destination = (
-        start.center[0],
-        start.center[1],
-        start.center[2] + DESTINATION_HEIGHT,
+    back_destination = _nudge_destination(
+        (start.center[0], start.center[1]),
+        start.center[2],
+        start.aabb,
+        _platform_trigger_boxes(trajectory),
     )
     room = _room(
         (origin_x, origin_y),
@@ -716,7 +985,7 @@ class SecretZone:
 
 
 def secret_zones(trajectory: Trajectory) -> Tuple[SecretZone, ...]:
-    """One :class:`SecretZone` per secret, rooms laid out in a row along +X.
+    """One :class:`SecretZone` per secret, rooms laid out in the finish/secret row.
 
     Each secret room's back-teleport targets the checkpoint at or after the
     secret's source platform, so finding a secret never skips the run.
@@ -726,14 +995,16 @@ def secret_zones(trajectory: Trajectory) -> Tuple[SecretZone, ...]:
     origin_x, origin_y, floor_z = _room_row_origin(trajectory)
     # The finish room, when present, takes the first slot so rooms never overlap.
     slot = 1 if trajectory.finish_platform is not None else 0
+    triggers = _platform_trigger_boxes(trajectory)
     zones: list[SecretZone] = []
     for index, secret in enumerate(trajectory.secrets):
         center_x = origin_x + (slot + index) * (ROOM_SIZE[0] + ROOM_GAP)
         checkpoint = trajectory.platforms[secret.checkpoint_platform]
-        back_destination = (
-            checkpoint.center[0],
-            checkpoint.center[1],
-            checkpoint.center[2] + DESTINATION_HEIGHT,
+        back_destination = _nudge_destination(
+            (checkpoint.center[0], checkpoint.center[1]),
+            checkpoint.center[2],
+            checkpoint.aabb,
+            triggers,
         )
         room = _room(
             (center_x, origin_y),
@@ -794,18 +1065,19 @@ def room_outer_aabb(room: Room) -> Aabb:
 def room_supports(
     trajectory: Trajectory, base_top: float | None = None
 ) -> Tuple[Box, ...]:
-    """One support block under each finish/secret room, down to the base slab.
+    """Four square corner posts under each finish/secret room, down to the base slab.
 
-    The footprint is the room's outer footprint (floor plus walls) and the block
-    runs from the room floor underside to ``base_top``; it is emitted with the
-    room material.  It belongs here rather than in :func:`architecture_boxes`
-    because it is sized by a :class:`Room` and shares the room material, while
-    the base slab and columns keep the ``base_alt`` look.
+    Each post is ``ROOM_POST_SIZE`` square, inset ``ROOM_POST_INSET`` inside the
+    room's outer footprint corner, and runs from the room floor underside to
+    ``base_top``; posts are emitted with the room material.  They belong here
+    rather than in :func:`architecture_boxes` because they are sized by a
+    :class:`Room` and share the room material, while the base slab and columns
+    keep the ``base_alt`` look.
 
-    Rooms stand ``ROOM_CLEARANCE`` (= ``TELEPORT_MARGIN``) beyond the playable
-    bounds, and the per-tier fall teleport slabs reach exactly ``TELEPORT_MARGIN``
-    beyond their tier bounds, so a support shares at most a face with a slab
-    (strict AABB overlap is false) and never intersects the trigger volume.
+    Rooms stand beyond the playable bounds and the per-tier fall teleport
+    volumes stay within ``TELEPORT_MARGIN`` of their tier bounds, so a post
+    shares at most a face with a teleport slab and never intersects any
+    ``trigger_teleport`` volume (a post that somehow would is dropped).
     """
     rooms = _map_rooms(trajectory)
     if not rooms:
@@ -815,6 +1087,17 @@ def room_supports(
         if base is None:
             return ()
         base_top = base.center[2] + base.size[2] / 2.0
+    triggers: list[Aabb] = [
+        Aabb.from_center_size(box.center, box.size)
+        for volume in teleport_volumes(trajectory)
+        for box in volume.boxes
+    ]
+    triggers.extend(_platform_trigger_boxes(trajectory))
+    triggers.extend(
+        Aabb.from_center_size(room.back_trigger.center, room.back_trigger.size)
+        for room in rooms
+    )
+    half = ROOM_POST_SIZE / 2.0
     supports: list[Box] = []
     for room in rooms:
         outer = room_outer_aabb(room)
@@ -823,12 +1106,25 @@ def room_supports(
         height = top - bottom
         if height <= 0.0:
             continue
-        supports.append(
-            Box(
-                center=(outer.center[0], outer.center[1], (top + bottom) / 2.0),
-                size=(outer.size[0], outer.size[1], height),
-            )
-        )
+        edge_x = outer.size[0] / 2.0 - ROOM_POST_INSET - half
+        edge_y = outer.size[1] / 2.0 - ROOM_POST_INSET - half
+        if edge_x <= 0.0 or edge_y <= 0.0:
+            continue
+        for sign_x in (-1.0, 1.0):
+            for sign_y in (-1.0, 1.0):
+                center = (
+                    outer.center[0] + sign_x * edge_x,
+                    outer.center[1] + sign_y * edge_y,
+                    (top + bottom) / 2.0,
+                )
+                box = Box(
+                    center=center,
+                    size=(ROOM_POST_SIZE, ROOM_POST_SIZE, height),
+                )
+                post = Aabb.from_center_size(box.center, box.size)
+                if any(overlap(post, trigger) for trigger in triggers):
+                    continue
+                supports.append(box)
     return tuple(supports)
 
 
@@ -932,7 +1228,8 @@ def trajectory_map(
         document.teleport_destination(
             volume.destination, volume.targetname, _angles_string(volume.heading)
         )
-        document.trigger_teleport(volume.box, volume.targetname)
+        for box in volume.boxes:
+            document.trigger_teleport(box, volume.targetname)
 
     for ascent in trajectory.ascents:
         if ascent.kind == "push" and ascent.shaft_aabb is not None:

@@ -196,3 +196,16 @@
 ### Verification
 - Suite 279 -> 300 passed.
 - `bhop_test_v5` (medium, seed 3, count 24, `hazard_industrial`, night) and `bhop_test_v5_day` (same, day): reachability OK, 34 compiled / 0 failed, 492 s and 509 s, VPK 20.7 MB, published to `game/csgo/maps`. In-game playtest pending: push sign, hop distances, tier teleports, finish, secrets, theme contrast, night readability (the push pad is not covered by the validator).
+
+## 2026-12-17 - Fix session after the playtest of bhop_test_v5 / bhop_test_v5_day
+- Order: spec checks in the validator first (red on the old generator), then the generator. Suite 300 -> 308 passed.
+- `geometry/reachability.py`: spec constants `TELEPORT_TOP_CLEARANCE_MIN` 160, `PUSH_EXIT_CLEARANCE_Z` 96, `PUSH_EXIT_GAP_MAX` 64, `DESTINATION_HEIGHT_MIN/MAX` 16/32, `WORLD_SAFE_LIMIT` 24576 (rooms only, warning). New rule-4 codes: `push_exit_blocked`, `push_exit_gap`, `push_receiver_covers_shaft`, `teleport_slab_too_high`, `tier_teleport_overlap`, `destination_height`, `destination_outside_floor`, `destination_in_trigger`, `room_outside_safe_perimeter`.
+- Push exit: the receiver no longer covers the shaft. `trajectory.PUSH_EXIT_GAP = 48`: the shaft stays on the entry platform, the receiver stands beside it with its edge 48 u from the shaft, and the prism above the shaft is free up to receiver top + 96. `PUSHDIR_UP` unchanged. Speed 971 -> apex 77 u / 0.88 s above the receiver top (about 220 u of drift at 250 u/s against 96 u to the edge). The exit needs a horizontal drift: in-game check pending.
+- `REACH_MARGIN` 0.72 -> 0.65 for all presets: flat reach 118 / 135 / 154, Medium was 149.
+- `layouts.teleport_volumes`: `TeleportVolume.boxes` (emission iterates the boxes, `box` is the union AABB for reports only). XY = tier AABB + 1024 minus the margin-expanded footprints of the other tiers, split into 1-4 rectangles; slab top = min(lowest top, tier bottom) - 160.
+- Destinations: floor + 32 (`DESTINATION_HEIGHT`), inside the platform XY and nudged off every trigger; `TEMPLATE_DESTINATION_HEIGHT` keeps the old template value.
+- Rooms: the row takes the side of the bounds with more headroom inside `WORLD_SAFE_LIMIT` (now -X, X -3328..-1280 on a count-24 map); `room_supports` = four 96 u posts per room instead of the solid block; no doorway (enter and leave by teleport).
+- Day `brightness` 1.0 -> 0.7 in `themes.json`; night preset untouched.
+- Golden hashes: waves-off `ffd75626...` -> `4df5f3a7...`; `tests/test_time.py` day anchors re-pinned.
+- `bhop_test_v5_day` (medium, seed 3, count 24, `hazard_industrial`, day): reachability OK, 41 compiled / 0 failed, 249 s, published. Playtest pending: push exit drift, hop feel, tier teleports, room look.
+- Open: a Medium count-24 map reaches X ~18300; `WORLD_SAFE_LIMIT` is 24576 and covers the rooms only.

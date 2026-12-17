@@ -7,10 +7,11 @@ every complete tier descends for ``wave_len`` ordinary segments and then raises
 the player back to the next tier height with an :class:`Ascent`.
 
 * ``ascent="push"`` reserves a vertical shaft centred over the entry
-  platform; the receiving platform is placed directly above it, enlarged so
-  the shaft footprint keeps ``ASCENT_RECEIVER_MARGIN`` on every side.  The
-  shaft AABB (entry top to receiver bottom) is reported in :class:`Ascent` so
-  Stage 3.2b can fill it with a ``trigger_push`` without recomputing it.
+  platform; the receiving platform is shifted forward along the departure
+  heading so its near edge keeps ``PUSH_EXIT_GAP`` from the shaft footprint
+  (it must never cover the shaft exit).  The shaft AABB (entry top to receiver
+  bottom) is reported in :class:`Ascent` so Stage 3.2b can fill it with a
+  ``trigger_push`` without recomputing it.
 * ``ascent="ramp"`` is a *stepped* uphill ramp: ordinary platforms climbed with
   negative-drop hops whose per-step rise stays under
   ``ASCENT_RAMP_STEP_RISE_MAX`` (so the validator's ballistic rule holds); the
@@ -135,8 +136,21 @@ ASCENT_RAMP_STEP_RISE_MAX: float = 48.0
 ASCENT_RAMP_STEPS_MAX: int = 16
 
 #: Vertical push shaft (Stage 3.2a fix).  The shaft is centred over the entry
-#: platform, the receiver is centred directly above it, and the receiver XY
-#: footprint covers the shaft plus ``ASCENT_RECEIVER_MARGIN`` on every side.
+#: platform and the receiver is *never* placed above it: a straight-up launch
+#: would smash into the slab underside.  The receiver is shifted forward along
+#: the departure heading so its nearest edge keeps ``PUSH_EXIT_GAP`` from the
+#: shaft footprint in XY, and the prism above the shaft up to
+#: ``PUSH_EXIT_CLEARANCE_Z`` above the receiver top stays free of every solid.
+#:
+#: The numbers behind ``PUSH_EXIT_GAP = 48`` (CS2 gravity 800, ascent 512 u,
+#: PUSH_REACH_MARGIN 1.15 -> speed 971 u/s): the apex is 77.3 u above the
+#: receiver top and the flight stays above it for 0.879 s, i.e. 219.8 u of air
+#: drift at the 250 u/s bhop air speed against the ~96 u needed from the shaft
+#: centre to the receiver edge.
+PUSH_EXIT_GAP: float = 48.0
+#: Legacy knob of the old centred-above receiver (shaft inset into the
+#: receiver).  Retained only because ``bhop_gen.layouts`` imports it; the
+#: generator no longer insets anything.
 ASCENT_RECEIVER_MARGIN: float = 32.0
 ASCENT_SHAFT_SIZE: float = 96.0
 ASCENT_SHAFT_MIN_SIZE: float = 64.0
@@ -1171,6 +1185,9 @@ def _generate_waves(
     checkpoints: Tuple[int, ...] = (0,),
 ) -> Trajectory:
     from .ramps import SurfRamp, landing_point  # ramps imports this module: keep this local
+    # The validator owns the push-exit prism height; import it lazily
+    # (reachability imports this module at load time).
+    from .reachability import PUSH_EXIT_CLEARANCE_Z
 
     size = params.platform_size
     start_size = _landing_size(params, 0, checkpoints, base_size=size)
@@ -1360,25 +1377,37 @@ def _generate_waves(
                     )
 
                 if spec.ascent_kind == "push":
-                    # Vertical ascent: the receiver is centred directly above the
-                    # entry platform and sized so the centred shaft footprint keeps
-                    # ASCENT_RECEIVER_MARGIN on every side.  Prefer a 96 u shaft and
-                    # fall back to the 64 u minimum when clearance requires it.
+                    # Vertical ascent: the trigger_push launches the player
+                    # straight up out of a shaft centred over the entry
+                    # platform, so the receiver must NOT cover the shaft exit.
+                    # It is shifted forward along the departure heading (on the
+                    # dominant XY axis, which keeps the axis-wise gap the
+                    # validator reads exactly PUSH_EXIT_GAP) and never sits on
+                    # top of the shaft prism.  Prefer a 96 u shaft and fall
+                    # back to the 64 u minimum when clearance requires it.
                     base_receiver_size = _landing_size(
                         params, seg_index + 1, checkpoints, base_size=size
                     )
+                    axis = 0 if abs(d[0]) >= abs(d[1]) else 1
+                    sign = 1.0 if d[axis] >= 0.0 else -1.0
                     options: list[tuple[Platform, Aabb | None]] = []
                     for shaft_size in (ASCENT_SHAFT_SIZE, ASCENT_SHAFT_MIN_SIZE):
-                        extent = shaft_size + 2.0 * ASCENT_RECEIVER_MARGIN
                         receiver_size = (
-                            max(base_receiver_size[0], extent),
-                            max(base_receiver_size[1], extent),
+                            max(base_receiver_size[0], shaft_size),
+                            max(base_receiver_size[1], shaft_size),
                             base_receiver_size[2],
                         )
-                        receiver_center = (
+                        offset = shaft_size / 2.0 + PUSH_EXIT_GAP + receiver_size[axis] / 2.0
+                        receiver_center_list = [
                             prev.center[0],
                             prev.center[1],
                             prev.center[2] - drop,
+                        ]
+                        receiver_center_list[axis] += sign * offset
+                        receiver_center = (
+                            receiver_center_list[0],
+                            receiver_center_list[1],
+                            receiver_center_list[2],
                         )
                         shaft_height = (
                             receiver_center[2] - receiver_size[2] - prev.center[2]
@@ -1401,8 +1430,8 @@ def _generate_waves(
                         )
                         shaft = Aabb.from_center_size(
                             (
-                                receiver_center[0],
-                                receiver_center[1],
+                                prev.center[0],
+                                prev.center[1],
                                 prev.center[2] + shaft_height / 2.0,
                             ),
                             (shaft_size, shaft_size, shaft_height),
@@ -1455,6 +1484,26 @@ def _generate_waves(
                         if candidate_ramp is not None and overlap(shaft, candidate_ramp.aabb):
                             continue
                         if any(overlap(shaft, other) for _, other in shafts):
+                            continue
+                        # The prism above the shaft exit (shaft footprint, up to
+                        # PUSH_EXIT_CLEARANCE_Z above the receiver top) must be
+                        # free of every solid so the straight-up launch leaves
+                        # the shaft cleanly.
+                        exit_prism = Aabb(
+                            (shaft.min[0], shaft.min[1], shaft.max[2]),
+                            (
+                                shaft.max[0],
+                                shaft.max[1],
+                                candidate.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z,
+                            ),
+                        )
+                        if any(overlap(exit_prism, p.aabb) for p in chain):
+                            continue
+                        if any(overlap(exit_prism, ramp.aabb) for _, ramp in ramps):
+                            continue
+                        if candidate_ramp is not None and overlap(exit_prism, candidate_ramp.aabb):
+                            continue
+                        if any(overlap(exit_prism, other) for _, other in shafts):
                             continue
                     chosen = (candidate, shaft)
                     break

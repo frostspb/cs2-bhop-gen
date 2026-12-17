@@ -115,7 +115,7 @@ def test_packaged_themes_json_format() -> None:
         assert theme.skyname == expected["sky"]
         assert MATERIAL_PATTERN.match(theme.skyname)
         assert theme.light.color == "255 255 255"
-        assert theme.light.brightness == "1.0"
+        assert theme.light.brightness == "0.7"
         assert theme.light.skyintensity == "1.0"
         # Every slot path is unique within a theme.
         assert len(set(theme.slots.values())) == len(SLOT_NAMES)
@@ -159,7 +159,7 @@ def _valid_payload() -> dict:
                 "push": "materials/a/push.vmat",
                 "room": "materials/a/room.vmat",
                 "sky": {"skyname": "materials/sky/sky.vmat"},
-                "light": {"color": "255 255 255", "brightness": "1.0", "skyintensity": "1.0"},
+                "light": {"color": "255 255 255", "brightness": "0.7", "skyintensity": "1.0"},
             }
         },
     }
@@ -245,7 +245,7 @@ def test_linear_map_uses_theme_materials_sky_and_light() -> None:
     sun = document.entities("light_environment")[0]
     props = _properties(sun)
     assert props.get("color") == "255 255 255"
-    assert props.get("brightness") == "1.0"
+    assert props.get("brightness") == "0.7"
     assert props.get("skyintensity") == "1.0"
 
 

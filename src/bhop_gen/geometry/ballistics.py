@@ -26,7 +26,7 @@ CORRIDOR_SAMPLES: int = 16
 JUMP_VZ: float = 302.0
 
 #: Safety factor applied to the ballistic horizontal reach of a hop.
-REACH_MARGIN: float = 0.72
+REACH_MARGIN: float = 0.65
 
 #: Horizontal entry speed (u/s) of the straight warm-up hop off platform 0.
 FIRST_HOP_V_ENTRY: float = 250.0
