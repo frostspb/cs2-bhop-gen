@@ -27,6 +27,7 @@ from bhop_gen.geometry.trajectory import (
 from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, format_vec3
 from bhop_gen.layouts import (
+    push_pad_boxes,
     DESTINATION_HEIGHT,
     PUSH_REACH_MARGIN,
     PUSHDIR_UP,
@@ -35,6 +36,7 @@ from bhop_gen.layouts import (
     TELEPORT_TOP_OFFSET,
     architecture_boxes,
     push_trigger_spec,
+    room_supports,
     spawn_points,
     teleport_volumes,
     trajectory_map,
@@ -144,7 +146,7 @@ def test_push_speed_formula_and_geometry() -> None:
             assert required == pytest.approx(970.6, abs=0.1)
         expected_speed = min(2048, max(1, int(ceil(required - 1e-9))))
         assert spec.direction == PUSHDIR_UP
-        assert spec.direction == (90.0, 0.0, 0.0)
+        assert spec.direction == (-90.0, 0.0, 0.0)
         assert spec.speed == expected_speed
         if height == 512.0:
             assert (spec.direction, spec.speed) == (PUSHDIR_UP, 971)
@@ -262,6 +264,7 @@ def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> 
         spec = push_trigger_spec(push_traj, ascent)
         props = _properties(trigger)
         assert props.get("pushdir") == format_vec3(spec.direction)
+        assert props.get("pushdir") == "-90 0 0"
         assert props.get("speed") == str(spec.speed)
         assert props.get("triggeronstarttouch") == "0"
         assert props.get("spawnflags") == "4097"
@@ -405,7 +408,12 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     """Check every Stage 3.2b invariant on a built document."""
     platforms = traj.platforms
     expected_meshes = (
-        len(platforms) + len(traj.ramps) + len(architecture_boxes(traj)) + len(zone_boxes(traj))
+        len(platforms)
+        + len(traj.ramps)
+        + len(architecture_boxes(traj))
+        + len(zone_boxes(traj))
+        + len(room_supports(traj))
+        + len(push_pad_boxes(traj))
     )
     assert len(document.world_meshes()) == expected_meshes
     solids = [platform.aabb for platform in platforms] + [ramp.aabb for _, ramp in traj.ramps]

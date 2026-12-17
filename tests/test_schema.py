@@ -18,6 +18,8 @@ from bhop_gen.layouts import (
     TELEPORT_MARGIN,
     architecture_boxes,
     linear_map,
+    push_pad_boxes,
+    room_supports,
     trajectory_map,
     zone_boxes,
 )
@@ -386,13 +388,13 @@ def test_build_document_layout_selection() -> None:
     medium_traj = generate(medium)
     assert _mask_ids(default_document.dump()) == _mask_ids(trajectory_map(medium_traj).dump())
     # 13 platforms, the ramps for segments 2, 6 and 9, plus the architecture.
-    assert len(default_document.world_meshes()) == 13 + 3 + len(architecture_boxes(medium_traj)) + len(zone_boxes(medium_traj))
+    assert len(default_document.world_meshes()) == 13 + 3 + len(architecture_boxes(medium_traj)) + len(zone_boxes(medium_traj)) + len(room_supports(medium_traj)) + len(push_pad_boxes(medium_traj))
 
     trajectory_document = build_document(12, 1, 4)
     trajectory = generate(TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4))
     assert [segment for segment, _ in trajectory.ramps] == [2, 6]
     # 12 platforms, the ramps for segments 2 and 6, plus the architecture.
-    assert len(trajectory_document.world_meshes()) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
+    assert len(trajectory_document.world_meshes()) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(push_pad_boxes(trajectory))
 
 
 def test_cli_gen_trajectory(tmp_path: Path) -> None:
@@ -428,7 +430,7 @@ def test_cli_gen_trajectory(tmp_path: Path) -> None:
         TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4, wave_len=None)
     )
     assert [segment for segment, _ in trajectory.ramps] == [3, 7]
-    assert len(meshes) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
+    assert len(meshes) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(push_pad_boxes(trajectory))
     for mesh, platform in zip(meshes[:12], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)

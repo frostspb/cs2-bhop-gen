@@ -26,16 +26,16 @@ CORRIDOR_SAMPLES: int = 16
 JUMP_VZ: float = 302.0
 
 #: Safety factor applied to the ballistic horizontal reach of a hop.
-REACH_MARGIN: float = 0.85
+REACH_MARGIN: float = 0.72
 
 #: Horizontal entry speed (u/s) of the straight warm-up hop off platform 0.
 FIRST_HOP_V_ENTRY: float = 250.0
 
 #: Horizontal entry speed (u/s) of an ordinary hop, per difficulty preset.
 V_ENTRY: Mapping[str, float] = {
-    "easy": 270.0,
-    "medium": 310.0,
-    "hard": 350.0,
+    "easy": 245.0,
+    "medium": 275.0,
+    "hard": 315.0,
 }
 
 #: Minimum edge margin of a surf ramp's ballistic landing point (u).

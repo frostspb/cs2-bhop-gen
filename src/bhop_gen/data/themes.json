@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "default": "greybox_dev",
+  "themes": {
+    "greybox_dev": {
+      "label": "Greybox Dev",
+      "base": "materials/dev/csgo_grey.vmat",
+      "base_alt": "materials/tools/toolsgrey.vmat",
+      "ramp": "materials/dev/graygrid.vmat",
+      "checkpoint": "materials/pbr_defaults/default_orange001.vmat",
+      "finish": "materials/de_inferno/ground/inferno_stone_floor_04b_red.vmat",
+      "push": "materials/props/hazardstrip001a.vmat",
+      "room": "materials/pbr_defaults/default_concrete_wall002.vmat",
+      "sky": {
+        "skyname": "materials/skybox/sky_cs15_daylight01_hdr.vmat"
+      },
+      "light": {
+        "color": "255 255 255",
+        "brightness": "1.0",
+        "skyintensity": "1.0"
+      }
+    },
+    "flat_plastic_lab": {
+      "label": "Flat Plastic Lab",
+      "base": "materials/de_overpass/misc/gray_50.vmat",
+      "base_alt": "materials/cs_italy/black.vmat",
+      "ramp": "materials/dev/pbr_reflectivity_80b.vmat",
+      "checkpoint": "materials/concrete/hr_c/hr_concrete_wall_painted_001_green_light.vmat",
+      "finish": "materials/concrete/hr_c/hr_concrete_wall_painted_001_blue_light.vmat",
+      "push": "materials/de_overpass/misc/orange_blend.vmat",
+      "room": "materials/plaster/plasterceiling_int_01.vmat",
+      "sky": {
+        "skyname": "materials/skybox/sky_csgo_cloudy01.vmat"
+      },
+      "light": {
+        "color": "255 255 255",
+        "brightness": "1.0",
+        "skyintensity": "1.0"
+      }
+    },
+    "concrete_facility": {
+      "label": "Concrete Facility",
+      "base": "materials/concrete/hr_c/hr_concrete_floor_001.vmat",
+      "base_alt": "materials/concrete/hr_c/hr_concrete_polished_001.vmat",
+      "ramp": "materials/shared_base/metal/metal_diamondplate_001.vmat",
+      "checkpoint": "materials/concrete/hr_c/hr_concrete_wall_painted_001_green.vmat",
+      "finish": "materials/concrete/hr_c/hr_concrete_wall_painted_001_blue.vmat",
+      "push": "materials/de_nuke/hr_nuke/hazard_stripe_001.vmat",
+      "room": "materials/concrete/hr_c/hr_concrete_wall_001.vmat",
+      "sky": {
+        "skyname": "materials/skybox/sky_de_overpass_01.vmat"
+      },
+      "light": {
+        "color": "255 255 255",
+        "brightness": "1.0",
+        "skyintensity": "1.0"
+      }
+    },
+    "hazard_industrial": {
+      "label": "Hazard Industrial",
+      "base": "materials/metal/hr_metal/hr_metal_panel_001.vmat",
+      "base_alt": "materials/metal/hr_metal/hr_metal_floor_001.vmat",
+      "ramp": "materials/metal/hr_metal/hr_metal_grating_001.vmat",
+      "checkpoint": "materials/metal/hr_metal/hr_metal_corrugated_001.vmat",
+      "finish": "materials/concrete/hr_c/hr_concrete_wall_painted_002_blue_light.vmat",
+      "push": "materials/pbr_defaults/default_orange001.vmat",
+      "room": "materials/trim/metal_trim_painted_01.vmat",
+      "sky": {
+        "skyname": "materials/skybox/sky_de_nuke.vmat"
+      },
+      "light": {
+        "color": "255 255 255",
+        "brightness": "1.0",
+        "skyintensity": "1.0"
+      }
+    }
+  }
+}

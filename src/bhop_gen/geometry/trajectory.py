@@ -40,8 +40,10 @@ from typing import TYPE_CHECKING, Tuple
 from .aabb import Aabb, Vec2, Vec3, min_clearance, overlap, overlap_mask, separation
 from .ballistics import (
     FIRST_HOP_V_ENTRY,
+    JUMP_VZ,
     RAMP_LANDING_MARGIN,
     REACH_MARGIN,
+    SV_GRAVITY,
     V_ENTRY,
     reach_limit,
 )
@@ -246,7 +248,7 @@ class Difficulty(str, Enum):
 #: density exactly compatible with the flat streak limit (hard is denser).
 PRESETS: dict[Difficulty, dict[str, object]] = {
     Difficulty.EASY: {
-        "gap": (160.0, 256.0),
+        "gap": (96.0, 160.0),
         "drop": (0.0, 64.0),
         "turn": (-30.0, 30.0),
         "ramp_every": 5,
@@ -261,10 +263,9 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
-        "v_entry": 270.0,
     },
     Difficulty.MEDIUM: {
-        "gap": (208.0, 336.0),
+        "gap": (112.0, 192.0),
         "drop": (0.0, 96.0),
         "turn": (-45.0, 45.0),
         "ramp_every": 4,
@@ -279,10 +280,9 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
-        "v_entry": 310.0,
     },
     Difficulty.HARD: {
-        "gap": (256.0, 416.0),
+        "gap": (128.0, 232.0),
         "drop": (0.0, 128.0),
         "turn": (-60.0, 60.0),
         "ramp_every": 3,
@@ -297,7 +297,6 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
-        "v_entry": 350.0,
     },
 }
 
@@ -324,6 +323,40 @@ def max_gap_for(
         raise ValueError("reference_drop must be > 0")
     ratio = max(-1.0, min(1.0, delta_z / reference_drop))
     return base_max_gap * (1.0 + margin * ratio)
+
+
+def _drop_for_reach(v_entry: float, gap: float) -> float:
+    """Exact inverse of :func:`reach_limit` in ``drop`` (for one entry speed)."""
+    t = gap / (v_entry * REACH_MARGIN)
+    return 0.5 * SV_GRAVITY * t * t - JUMP_VZ * t
+
+
+def _fit_drop_to_gap(
+    v_entry: float,
+    gap: float,
+    drop: float,
+    drop_hi: float,
+) -> tuple[float, float] | None:
+    """Raise ``drop`` within ``[drop, drop_hi]`` so ``reach_limit`` covers ``gap``.
+
+    Returns ``None`` when even ``drop_hi`` cannot launch a hop to the target
+    (above the jump apex).  Only when the drop range is exhausted is the gap
+    clamped, to the reach at ``drop_hi``.
+    """
+    limit = reach_limit(v_entry, drop)
+    if limit is not None and limit >= gap:
+        return drop, gap
+    high_limit = reach_limit(v_entry, drop_hi)
+    if high_limit is None:
+        return None
+    if gap > high_limit:
+        return drop_hi, high_limit
+    needed = _drop_for_reach(v_entry, gap)
+    new_drop = max(drop, min(drop_hi, needed))
+    new_limit = reach_limit(v_entry, new_drop)
+    if new_limit is None or new_limit < gap:
+        new_drop = drop_hi
+    return new_drop, gap
 
 
 def _ramp_landing_threshold(params: TrajectoryParams) -> float:
@@ -556,7 +589,7 @@ class TrajectoryParams:
     count: int = 8
     seed: int = 0
     platform_size: Vec3 = (512.0, 512.0, 64.0)
-    gap: Tuple[float, float] = (208.0, 336.0)
+    gap: Tuple[float, float] = (112.0, 192.0)
     drop: Tuple[float, float] = (0.0, 96.0)
     turn: Tuple[float, float] = (-45.0, 45.0)
     clearance: float = 64.0
@@ -571,7 +604,7 @@ class TrajectoryParams:
     landing_scale: float = 1.6       # landing platform XY scale after a ramp
     max_flat_streak: int = 3         # max consecutive flat jumps while ramps are on
     first_gap_max: float = DEFAULT_FIRST_GAP_MAX  # gap cap on the straight first hop
-    v_entry: float = 310.0           # ordinary-hop horizontal entry speed (u/s), from the preset
+    v_entry: float = V_ENTRY["medium"]  # ordinary-hop horizontal entry speed (u/s), from the preset
     wave_len: Tuple[int, int] | None = None  # (3, 5) enables tiers; None/(0, 0) = off
     clearance_z: float = DEFAULT_CLEARANCE_Z  # vertical separation between tiers
     ascent: str = "push"             # "push" (reserved shaft) or "ramp" (stepped uphill)
@@ -598,6 +631,7 @@ class TrajectoryParams:
         """Build params from a difficulty preset with every field overridable."""
         preset = Difficulty(name) if not isinstance(name, Difficulty) else name
         values = dict(PRESETS[preset])
+        values["v_entry"] = V_ENTRY[preset.value]
         values.update(overrides)
         params = cls(**values)
         params.validate()
@@ -1200,27 +1234,37 @@ def _generate_waves(
                         rides_ramp = False
                         drop = abs(drop)
                         turn = 0.0
-                        limit = reach_limit(FIRST_HOP_V_ENTRY, drop)
-                        if limit is None:
-                            continue
                         upper = min(
                             params.first_gap_max,
                             max_gap_for(drop, params.gap[1]),
-                            limit,
                         )
                         gap = rng.uniform(0.0, upper)
                         if gap <= 0.0:
                             gap = upper * 0.5
+                        fitted = _fit_drop_to_gap(
+                            FIRST_HOP_V_ENTRY,
+                            gap,
+                            drop,
+                            max(drop, params.drop[1]),
+                        )
+                        if fitted is None:
+                            continue
+                        drop, gap = fitted
                     elif rides_ramp:
                         gap = 0.0
                     else:
-                        limit = reach_limit(params.v_entry, drop)
-                        if limit is None:
+                        upper = max_gap_for(drop, params.gap[1])
+                        if upper < params.gap[0]:
                             continue
-                        allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)
-                        if allowed_max_gap < params.gap[0]:
+                        gap = rng.uniform(params.gap[0], upper)
+                        fitted = _fit_drop_to_gap(
+                            params.v_entry, gap, drop, params.drop[1]
+                        )
+                        if fitted is None:
                             continue
-                        gap = rng.uniform(params.gap[0], allowed_max_gap)
+                        drop, gap = fitted
+                        if gap < params.gap[0]:
+                            continue
                 else:
                     drop = float(spec.drop)
                     forced_flip = yaw_run >= 2 and yaw_sign != 0
@@ -1590,27 +1634,34 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                     gap = 0.0
                 else:
                     speed = FIRST_HOP_V_ENTRY if segment_index == 0 else params.v_entry
-                    limit = reach_limit(speed, drop)
-                    if limit is None:
-                        continue
-                    allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)
                     if segment_index == 0:
-                        allowed_max_gap = min(allowed_max_gap, params.first_gap_max)
+                        upper = min(
+                            params.first_gap_max,
+                            max_gap_for(drop, params.gap[1]),
+                        )
                         gap_lo = 0.0
                     else:
-                        # Uphill hops cannot reach gap[0]: the flat reach bound
-                        # (v_entry * t * 0.85) is already below it, so they aim at
-                        # the lower half of the reach instead of failing forever.
-                        if drop >= 0.0 and allowed_max_gap < params.gap[0]:
-                            continue
-                        gap_lo = (
-                            params.gap[0]
-                            if drop >= 0.0
-                            else min(params.gap[0], allowed_max_gap * 0.5)
-                        )
-                    gap = rng.uniform(gap_lo, allowed_max_gap)
-                    if gap <= 0.0:
-                        gap = allowed_max_gap * 0.5
+                        # Uphill hops cannot reach gap[0]: the slope-capped
+                        # upper bound is already below it, so they aim at the
+                        # lower half of the reach instead of failing forever.
+                        upper = max_gap_for(drop, params.gap[1])
+                        if drop >= 0.0:
+                            if upper < params.gap[0]:
+                                continue
+                            gap_lo = params.gap[0]
+                        else:
+                            gap_lo = min(params.gap[0], upper * 0.5)
+                    gap = rng.uniform(gap_lo, upper)
+                    if segment_index == 0 and gap <= 0.0:
+                        gap = upper * 0.5
+                    fitted = _fit_drop_to_gap(
+                        speed, gap, drop, max(drop, params.drop[1])
+                    )
+                    if fitted is None:
+                        continue
+                    drop, gap = fitted
+                    if gap < gap_lo:
+                        continue
                 forced_flip = yaw_run >= 2 and yaw_sign != 0
                 if forced_flip and yaw_sign > 0 and params.turn[0] < 0:
                     turn = rng.uniform(params.turn[0], 0.0)

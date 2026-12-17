@@ -28,10 +28,16 @@ from bhop_gen.layouts import (
     BASE_SLAB_SLAB_CLEARANCE,
     COLUMN_MIN_HEIGHT,
     COLUMN_MIN_SIZE,
+    ROOM_FLOOR,
+    ROOM_SUPPORT_MARGIN,
     architecture_boxes,
     base_slab,
     column_at,
+    finish_zone,
     linear_map,
+    room_outer_aabb,
+    room_supports,
+    secret_zones,
     support_columns,
     teleport_volumes,
     trajectory_map,
@@ -159,6 +165,22 @@ def test_columns_reach_the_base_slab_top() -> None:
         assert column.size[0] >= COLUMN_MIN_SIZE
 
 
+def _rooms(traj):
+    rooms = []
+    finish = finish_zone(traj)
+    if finish is not None:
+        rooms.append(finish.room)
+    rooms.extend(zone.room for zone in secret_zones(traj))
+    return tuple(rooms)
+
+
+def _slab_footprint(traj):
+    footprint = traj.bounds.expanded(BASE_SLAB_MARGIN)
+    for room in _rooms(traj):
+        footprint = footprint.union(room_outer_aabb(room).expanded(ROOM_SUPPORT_MARGIN))
+    return footprint
+
+
 def test_base_slab_sits_below_the_lowest_teleport_slab() -> None:
     for preset in Difficulty:
         for seed in range(10):
@@ -172,11 +194,123 @@ def test_base_slab_sits_below_the_lowest_teleport_slab() -> None:
                 volume.box.center[2] - volume.box.size[2] / 2.0 for volume in volumes
             )
             assert base_top <= lowest_slab_bottom - BASE_SLAB_SLAB_CLEARANCE + 1e-9
+            footprint = _slab_footprint(traj)
+            assert base.size[0] == pytest.approx(footprint.size[0])
+            assert base.size[1] == pytest.approx(footprint.size[1])
+            assert base.center[0] == pytest.approx(footprint.center[0])
+            assert base.center[1] == pytest.approx(footprint.center[1])
+
+
+def test_base_slab_without_rooms_is_the_bounds_rectangle() -> None:
+    for preset in Difficulty:
+        for seed in range(10):
+            traj = generate(
+                TrajectoryParams.for_preset(
+                    preset, count=25, seed=seed, finish=False, secrets_count=0
+                )
+            )
+            assert _rooms(traj) == ()
+            assert room_supports(traj) == ()
+            base = base_slab(traj)
+            assert base is not None
             bounds = traj.bounds
             assert base.size[0] == pytest.approx(bounds.size[0] + 2.0 * BASE_SLAB_MARGIN)
             assert base.size[1] == pytest.approx(bounds.size[1] + 2.0 * BASE_SLAB_MARGIN)
             assert base.center[0] == pytest.approx(bounds.center[0])
             assert base.center[1] == pytest.approx(bounds.center[1])
+
+
+def test_base_slab_covers_every_room_footprint() -> None:
+    for preset in Difficulty:
+        for seed in range(10):
+            traj = generate(TrajectoryParams.for_preset(preset, count=25, seed=seed))
+            rooms = _rooms(traj)
+            assert rooms
+            base = base_slab(traj)
+            assert base is not None
+            low_x = base.center[0] - base.size[0] / 2.0
+            low_y = base.center[1] - base.size[1] / 2.0
+            high_x = base.center[0] + base.size[0] / 2.0
+            high_y = base.center[1] + base.size[1] / 2.0
+            for room in rooms:
+                outer = room_outer_aabb(room)
+                assert low_x <= outer.center[0] - outer.size[0] / 2.0 - ROOM_SUPPORT_MARGIN + 1e-6
+                assert high_x >= outer.center[0] + outer.size[0] / 2.0 + ROOM_SUPPORT_MARGIN - 1e-6
+                assert low_y <= outer.center[1] - outer.size[1] / 2.0 - ROOM_SUPPORT_MARGIN + 1e-6
+                assert high_y >= outer.center[1] + outer.size[1] / 2.0 + ROOM_SUPPORT_MARGIN - 1e-6
+
+
+def test_room_supports_stand_between_floor_and_slab() -> None:
+    for preset in Difficulty:
+        for seed in range(10):
+            traj = generate(TrajectoryParams.for_preset(preset, count=25, seed=seed))
+            rooms = _rooms(traj)
+            base = base_slab(traj)
+            assert base is not None
+            base_top = base.center[2] + base.size[2] / 2.0
+            supports = room_supports(traj, base_top)
+            assert len(supports) == len(rooms) >= 1
+            base_box = Aabb.from_center_size(base.center, base.size)
+            for room, support in zip(rooms, supports):
+                outer = room_outer_aabb(room)
+                assert support.center[0] == pytest.approx(outer.center[0], abs=1e-9)
+                assert support.center[1] == pytest.approx(outer.center[1], abs=1e-9)
+                assert support.size[0] == pytest.approx(outer.size[0], abs=1e-9)
+                assert support.size[1] == pytest.approx(outer.size[1], abs=1e-9)
+                top = support.center[2] + support.size[2] / 2.0
+                bottom = support.center[2] - support.size[2] / 2.0
+                assert top == pytest.approx(room.interior.min[2] - ROOM_FLOOR, abs=1e-9)
+                assert bottom == pytest.approx(base_top, abs=1e-9)
+                assert support.size[2] >= COLUMN_MIN_HEIGHT
+                # The support footprint lies inside the slab's XY rectangle.
+                support_low_x = support.center[0] - support.size[0] / 2.0
+                support_high_x = support.center[0] + support.size[0] / 2.0
+                support_low_y = support.center[1] - support.size[1] / 2.0
+                support_high_y = support.center[1] + support.size[1] / 2.0
+                assert base_box.min[0] <= support_low_x + 1e-6
+                assert support_high_x <= base_box.max[0] + 1e-6
+                assert base_box.min[1] <= support_low_y + 1e-6
+                assert support_high_y <= base_box.max[1] + 1e-6
+
+
+def test_room_supports_never_intersect_any_trigger() -> None:
+    from bhop_gen.geometry.mesh import mesh_world_aabb
+    from bhop_gen.kv3 import Element
+
+    def entity_aabb(entity: Element) -> Aabb:
+        children = entity.get("children")
+        assert isinstance(children, list) and len(children) == 1
+        low, high = mesh_world_aabb(children[0])
+        return Aabb(low, high)
+
+    for preset in Difficulty:
+        for seed in range(10):
+            traj = generate(TrajectoryParams.for_preset(preset, count=25, seed=seed))
+            document = trajectory_map(traj)
+            supports = [
+                Aabb.from_center_size(box.center, box.size)
+                for box in room_supports(traj)
+            ]
+            assert supports
+            triggers = [
+                entity_aabb(entity)
+                for kind in ("trigger_teleport", "trigger_push")
+                for entity in document.entities(kind)
+            ]
+            assert triggers
+            for support in supports:
+                for trigger in triggers:
+                    assert not overlap(support, trigger)
+            # The same holds against the planned per-tier fall slabs and the
+            # finish/secret trigger volumes directly.
+            for volume in teleport_volumes(traj):
+                slab = Aabb.from_center_size(volume.box.center, volume.box.size)
+                for support in supports:
+                    assert not overlap(support, slab)
+            for ascent in traj.ascents:
+                if ascent.shaft_aabb is not None:
+                    for support in supports:
+                        assert not overlap(support, ascent.shaft_aabb)
 
 
 def test_architecture_clears_solids_and_shafts() -> None:
@@ -240,9 +374,15 @@ def test_trajectory_map_emits_the_architecture() -> None:
     traj = generate(count=8, seed=1)
     document = trajectory_map(traj)
     architecture = architecture_boxes(traj)
+    supports = room_supports(traj)
     assert len(architecture) == 3  # base slab + start + finish columns
+    assert len(supports) == len(_rooms(traj)) >= 1
     assert len(document.world_meshes()) == (
-        len(traj.platforms) + len(traj.ramps) + len(architecture) + len(zone_boxes(traj))
+        len(traj.platforms)
+        + len(traj.ramps)
+        + len(architecture)
+        + len(zone_boxes(traj))
+        + len(supports)
     )
 
 

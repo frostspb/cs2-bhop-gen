@@ -12,7 +12,7 @@ Severity
 ``"error"`` findings break the route: an unreachable finish, a teleport whose
 destination is missing, a softlock, a hop above the jump apex and a flight
 corridor blocked by a solid.  ``"warning"`` findings are reachability margins
-(the 0.85 ballistic gap margin, the 24 u ramp landing margin and the 15% push
+(the 0.72 ballistic gap margin, the 24 u ramp landing margin and the 15% push
 margin).  The generator now respects every margin, so a clean trajectory has no
 finding at all; the CLI blocks on any violation (warnings included) and
 :attr:`ReachabilityReport.ok` is ``False`` as soon as one exists.

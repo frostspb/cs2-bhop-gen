@@ -9,6 +9,7 @@ import pytest
 import bhop_gen.cli as cli
 from bhop_gen.geometry.aabb import min_clearance, overlap
 from bhop_gen.geometry.ramps import landing_point
+from bhop_gen.geometry.ballistics import V_ENTRY
 from bhop_gen.geometry.trajectory import (
     DECK_MAX,
     DECK_MIN,
@@ -25,7 +26,13 @@ from bhop_gen.geometry.trajectory import (
     ray_exit,
     unit_direction,
 )
-from bhop_gen.layouts import architecture_boxes, linear_map, zone_boxes
+from bhop_gen.layouts import (
+    architecture_boxes,
+    linear_map,
+    push_pad_boxes,
+    room_supports,
+    zone_boxes,
+)
 
 
 def _mask_ids(text: str) -> str:
@@ -57,7 +64,7 @@ def test_preset_table_and_for_preset() -> None:
         "hard",
         count=7,
         seed=4,
-        gap=(300.0, 310.0),
+        gap=(150.0, 210.0),
         ramp_every=2,
         ramp_entry_offset=12.0,
         landing_scale=2.0,
@@ -66,9 +73,10 @@ def test_preset_table_and_for_preset() -> None:
     assert custom == TrajectoryParams(
         **{
             **PRESETS[Difficulty.HARD],
+            "v_entry": V_ENTRY["hard"],
             "count": 7,
             "seed": 4,
-            "gap": (300.0, 310.0),
+            "gap": (150.0, 210.0),
             "ramp_every": 2,
             "ramp_entry_offset": 12.0,
             "landing_scale": 2.0,
@@ -79,18 +87,20 @@ def test_preset_table_and_for_preset() -> None:
         TrajectoryParams.for_preset("nightmare")
 
 
-def test_default_gaps_are_larger_than_before() -> None:
+def test_default_gaps_match_the_medium_preset() -> None:
     params = TrajectoryParams()
-    assert params.gap[0] > 192.0  # old gap upper bound
+    assert params.gap == PRESETS[Difficulty.MEDIUM]["gap"] == (112.0, 192.0)
+    assert params.v_entry == V_ENTRY["medium"] == 275.0
     assert params.gap[0] <= params.gap[1]
     traj = generate(params)
     assert 0.0 < traj.segments[0].gap <= params.first_gap_max
     for segment in traj.segments[1:]:
-        assert segment.gap >= params.gap[0] > 192.0
+        if not segment.is_ramp:
+            assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
 
 
 def test_max_gap_for_margin_and_monotonicity() -> None:
-    base = 336.0
+    base = 232.0
     values = [
         max_gap_for(delta_z, base) for delta_z in (-128, -96, -48, 0, 48, 96, 128)
     ]
@@ -380,10 +390,15 @@ def test_resolve_ramp_every_follows_the_preset() -> None:
 
 
 def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: int) -> int:
-    """Base slab + support columns + finish/secret room boxes for a preset trajectory."""
+    """Base slab + columns + finish/secret room boxes and supports for a preset trajectory."""
     params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=ramp_every)
     trajectory = generate(params)
-    return len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory))
+    return (
+        len(architecture_boxes(trajectory))
+        + len(zone_boxes(trajectory))
+        + len(room_supports(trajectory))
+        + len(push_pad_boxes(trajectory))
+    )
 
 
 def test_build_document_default_uses_the_preset_density() -> None:

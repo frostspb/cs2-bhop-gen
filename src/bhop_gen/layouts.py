@@ -18,6 +18,14 @@ from bhop_gen.geometry.trajectory import (
     spawn_grid_offsets,
 )
 from bhop_gen.kv3.schema import MapDocument
+from bhop_gen.themes import (
+    DEFAULT_THEME,
+    DEFAULT_TIME,
+    ThemePreset,
+    TimePreset,
+    get_theme,
+    get_time,
+)
 
 SPAWN_HEIGHT: float = 0.4147644043  # player origin above the platform top
 DESTINATION_HEIGHT: float = 0.0000305176  # teleport destination above the top
@@ -30,8 +38,9 @@ PUSH_HEIGHT_MARGIN: float = 64.0
 PUSH_SPEED_MIN: int = 1
 PUSH_SPEED_MAX: int = 2048
 
-#: Source pitch/yaw/roll for a straight-up launch (pitch +90 = +Z).
-PUSHDIR_UP: Tuple[float, float, float] = (90.0, 0.0, 0.0)
+#: Source pitch/yaw/roll for a straight-up launch: positive pitch looks down
+#: in Source QAngle, so straight up is pitch -90.
+PUSHDIR_UP: Tuple[float, float, float] = (-90.0, 0.0, 0.0)
 
 #: Per-tier fall teleport catcher slabs (Stage 3.2b).  The strict spec range
 #: ``[tier_bottom - 512, lowest_top - 16]`` overlaps other tiers/solids for
@@ -74,16 +83,90 @@ ROOM_CLEARANCE: float = 1024.0
 ROOM_GAP: float = 256.0
 ROOM_BACK_TRIGGER_SIZE: Tuple[float, float, float] = (128.0, 128.0, 128.0)
 
-#: Optional material override for the finish/secret room brushes, a
-#: ``materials/...`` path.  ``None`` keeps the platform template material; set
-#: it to recolour the rooms once a theme material exists (Stage 3.5).
+#: Padding the base slab keeps around every room's outer footprint, so a room
+#: support block always stands inset on the slab instead of on its edge.
+ROOM_SUPPORT_MARGIN: float = 256.0
+
+#: Legacy room material override; Stage 3.5 themes supply ``theme.room``.
 ROOM_MATERIAL: str | None = None
+
+#: Every Nth ordinary platform uses the theme's ``base_alt`` material so the
+#: base look is not uniform (seed-stable, purely a function of the index).
+ALT_PLATFORM_EVERY: int = 3
+ALT_PLATFORM_OFFSET: int = 2
+
+#: Push pad (Stage 3.5): an 8 u plate on the entry platform top under each
+#: ``trigger_push`` shaft, footprint = shaft XY expanded by 32 u on each side.
+PUSH_PAD_THICKNESS: float = 8.0
+PUSH_PAD_MARGIN: float = 32.0
+
+
+def _coerce_theme(theme: ThemePreset | str | None) -> ThemePreset:
+    if isinstance(theme, ThemePreset):
+        return theme
+    if theme is None:
+        return get_theme(DEFAULT_THEME)
+    return get_theme(theme)
+
+
+def _platform_material(
+    index: int,
+    theme: ThemePreset,
+    checkpoints: set[int],
+    finish_platform: int | None,
+) -> str:
+    """Role material for trajectory platform ``index`` (finish > checkpoint > base)."""
+    if finish_platform is not None and index == finish_platform:
+        return theme.finish
+    if index in checkpoints:
+        return theme.checkpoint
+    if index % ALT_PLATFORM_EVERY == ALT_PLATFORM_OFFSET:
+        return theme.base_alt
+    return theme.base
+
+
+def _coerce_time(time: TimePreset | str) -> TimePreset:
+    if isinstance(time, TimePreset):
+        return time
+    return get_time(time)
+
+
+def _apply_light(
+    document: MapDocument,
+    theme: ThemePreset,
+    sun_origin: Tuple[float, float, float],
+    sky_origin: Tuple[float, float, float],
+    time: TimePreset | str = DEFAULT_TIME,
+) -> None:
+    """Sun and sky entities for ``time`` (day = theme values, night = preset overrides)."""
+    preset = _coerce_time(time)
+    document.sun(
+        sun_origin,
+        "45 45 0",
+        color=preset.color if preset.color is not None else theme.light.color,
+        brightness=preset.brightness if preset.brightness is not None else theme.light.brightness,
+        skyintensity=(
+            preset.skyintensity if preset.skyintensity is not None else theme.light.skyintensity
+        ),
+        skycolor=preset.skycolor,
+        skytexture=preset.sky_targetname,
+        skytexturescale=preset.skytexturescale,
+    )
+    document.sky(
+        sky_origin,
+        preset.skyname if preset.skyname is not None else theme.skyname,
+        targetname=preset.sky_targetname,
+        tint_color=preset.tint_color,
+        brightnessscale=preset.brightnessscale,
+    )
 
 
 def linear_map(
     count: int = 5,
     size: tuple[float, float, float] = (512, 512, 64),
     gap: float = 128.0,
+    theme: ThemePreset | str | None = None,
+    time: TimePreset | str = DEFAULT_TIME,
 ) -> MapDocument:
     """``count`` platforms in a row along +X, tops at Z = 0, with a fell-off teleport.
 
@@ -97,21 +180,33 @@ def linear_map(
     if size_x <= 0 or size_y <= 0 or size_z <= 0:
         raise ValueError(f"size must be positive, got {size!r}")
 
+    preset = _coerce_theme(theme)
     document = MapDocument.from_template()
     document.clear_world()
 
     stride = size_x + float(gap)
     for index in range(count):
+        material = (
+            preset.base_alt
+            if index % ALT_PLATFORM_EVERY == ALT_PLATFORM_OFFSET
+            else preset.base
+        )
         document.platform(
             Box(
                 center=(index * stride, 0.0, -size_z / 2),
                 size=(size_x, size_y, size_z),
-            )
+            ),
+            material,
         )
 
     document.spawn_point((0.0, 0.0, SPAWN_HEIGHT))
-    document.sun((0.0, 0.0, 256.0), "45 45 0")
-    document.sky((0.0, 4096.0, 0.0))
+    _apply_light(
+        document,
+        preset,
+        (0.0, 0.0, 256.0),
+        (0.0, 4096.0, 0.0),
+        time,
+    )
     document.teleport_destination((0.0, 0.0, DESTINATION_HEIGHT), "tp_startB")
 
     low_x = -size_x / 2 - TELEPORT_MARGIN
@@ -334,8 +429,10 @@ def base_slab(
 ) -> Box | None:
     """Wide base slab under the whole map, hiding the black skybox bottom.
 
-    XY covers the trajectory bounds plus ``BASE_SLAB_MARGIN`` on every side so
-    its centre matches the trajectory bounds centre; the top sits
+    XY is the bounding rectangle of the trajectory bounds expanded by
+    ``BASE_SLAB_MARGIN`` and every finish/secret room's outer footprint (floor
+    and walls) expanded by ``ROOM_SUPPORT_MARGIN``; without rooms this is
+    exactly the bounds-expanded rectangle centred on the bounds.  The top sits
     ``BASE_SLAB_SLAB_CLEARANCE`` below the lowest per-tier ``trigger_teleport``
     slab bottom and the slab is ``BASE_SLAB_THICKNESS`` thick.
     """
@@ -350,15 +447,13 @@ def base_slab(
     else:
         lowest_slab_bottom = trajectory.bounds.min[2]
     top = lowest_slab_bottom - BASE_SLAB_SLAB_CLEARANCE
-    bounds = trajectory.bounds
-    center_x, center_y, _ = bounds.center
+    footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
+    for room in _map_rooms(trajectory):
+        footprint = footprint.union(room_outer_aabb(room).expanded(ROOM_SUPPORT_MARGIN))
+    center_x, center_y, _ = footprint.center
     return Box(
         center=(center_x, center_y, top - BASE_SLAB_THICKNESS / 2.0),
-        size=(
-            bounds.size[0] + 2.0 * BASE_SLAB_MARGIN,
-            bounds.size[1] + 2.0 * BASE_SLAB_MARGIN,
-            BASE_SLAB_THICKNESS,
-        ),
+        size=(footprint.size[0], footprint.size[1], BASE_SLAB_THICKNESS),
     )
 
 
@@ -677,6 +772,66 @@ def zone_boxes(trajectory: Trajectory) -> Tuple[Box, ...]:
     return tuple(boxes)
 
 
+def _map_rooms(trajectory: Trajectory) -> Tuple[Room, ...]:
+    """Finish room plus every secret room, in emission order."""
+    rooms: list[Room] = []
+    finish = finish_zone(trajectory)
+    if finish is not None:
+        rooms.append(finish.room)
+    rooms.extend(zone.room for zone in secret_zones(trajectory))
+    return tuple(rooms)
+
+
+def room_outer_aabb(room: Room) -> Aabb:
+    """AABB of a room's floor and walls (its outer footprint, walls included)."""
+    boxes = room_boxes(room)
+    outer = Aabb.from_center_size(boxes[0].center, boxes[0].size)
+    for box in boxes[1:]:
+        outer = outer.union(Aabb.from_center_size(box.center, box.size))
+    return outer
+
+
+def room_supports(
+    trajectory: Trajectory, base_top: float | None = None
+) -> Tuple[Box, ...]:
+    """One support block under each finish/secret room, down to the base slab.
+
+    The footprint is the room's outer footprint (floor plus walls) and the block
+    runs from the room floor underside to ``base_top``; it is emitted with the
+    room material.  It belongs here rather than in :func:`architecture_boxes`
+    because it is sized by a :class:`Room` and shares the room material, while
+    the base slab and columns keep the ``base_alt`` look.
+
+    Rooms stand ``ROOM_CLEARANCE`` (= ``TELEPORT_MARGIN``) beyond the playable
+    bounds, and the per-tier fall teleport slabs reach exactly ``TELEPORT_MARGIN``
+    beyond their tier bounds, so a support shares at most a face with a slab
+    (strict AABB overlap is false) and never intersects the trigger volume.
+    """
+    rooms = _map_rooms(trajectory)
+    if not rooms:
+        return ()
+    if base_top is None:
+        base = base_slab(trajectory)
+        if base is None:
+            return ()
+        base_top = base.center[2] + base.size[2] / 2.0
+    supports: list[Box] = []
+    for room in rooms:
+        outer = room_outer_aabb(room)
+        top = room.interior.min[2] - ROOM_FLOOR
+        bottom = min(base_top, top)
+        height = top - bottom
+        if height <= 0.0:
+            continue
+        supports.append(
+            Box(
+                center=(outer.center[0], outer.center[1], (top + bottom) / 2.0),
+                size=(outer.size[0], outer.size[1], height),
+            )
+        )
+    return tuple(supports)
+
+
 def spawn_points(trajectory: Trajectory) -> Tuple[Tuple[float, float, float], ...]:
     """World origins of ``info_player_terrorist`` spawns on platform 0.
 
@@ -693,27 +848,65 @@ def spawn_points(trajectory: Trajectory) -> Tuple[Tuple[float, float, float], ..
     )
 
 
-def trajectory_map(trajectory: Trajectory) -> MapDocument:
+def push_pad_boxes(trajectory: Trajectory) -> Tuple[Box, ...]:
+    """Thematic push pads: one plate per ``push`` ascent, in ascent order.
+
+    Each pad is ``PUSH_PAD_THICKNESS`` thick and sits directly on the entry
+    platform top under its ``trigger_push`` shaft, centred on the shaft XY and
+    widened by ``PUSH_PAD_MARGIN`` on every side.
+    """
+    pads: list[Box] = []
+    for ascent in trajectory.ascents:
+        if ascent.kind != "push" or ascent.shaft_aabb is None:
+            continue
+        shaft = ascent.shaft_aabb
+        segment = trajectory.segments[ascent.receiving_segment]
+        entry = trajectory.platforms[segment.start]
+        top_z = entry.center[2]
+        pads.append(
+            Box(
+                center=(shaft.center[0], shaft.center[1], top_z + PUSH_PAD_THICKNESS / 2.0),
+                size=(
+                    shaft.size[0] + 2.0 * PUSH_PAD_MARGIN,
+                    shaft.size[1] + 2.0 * PUSH_PAD_MARGIN,
+                    PUSH_PAD_THICKNESS,
+                ),
+            )
+        )
+    return tuple(pads)
+
+
+def trajectory_map(
+    trajectory: Trajectory,
+    theme: ThemePreset | str | None = None,
+    time: TimePreset | str = DEFAULT_TIME,
+) -> MapDocument:
     """Map for ``trajectory``: platforms, ramps, support structures, spawns, per-tier teleports and pushes."""
     if not trajectory.platforms:
         raise ValueError("trajectory must contain at least one platform")
 
+    preset = _coerce_theme(theme)
+    checkpoints = set(trajectory.checkpoints)
+    finish_index = trajectory.finish_platform
+
     document = MapDocument.from_template()
     document.clear_world()
 
-    for platform in trajectory.platforms:
+    for index, platform in enumerate(trajectory.platforms):
         cx, cy, top_z = platform.center
         size_x, size_y, size_z = platform.size
         document.platform(
-            Box(center=(cx, cy, top_z - size_z / 2), size=(size_x, size_y, size_z))
+            Box(center=(cx, cy, top_z - size_z / 2), size=(size_x, size_y, size_z)),
+            _platform_material(index, preset, checkpoints, finish_index),
         )
     for _, ramp in trajectory.ramps:
-        document.ramp(ramp)
+        document.ramp(ramp, preset.ramp)
 
     volumes = teleport_volumes(trajectory)
     architecture = architecture_boxes(trajectory)
     for box in architecture:
-        document.platform(box)
+        document.platform(box, preset.base_alt)
+    base_top = architecture[0].center[2] + architecture[0].size[2] / 2.0
 
     first = trajectory.platforms[0]
     heading = first.heading
@@ -727,8 +920,13 @@ def trajectory_map(trajectory: Trajectory) -> MapDocument:
         base = architecture[0]
         bounds = bounds.union(Aabb.from_center_size(base.center, base.size))
     center_x, center_y, _ = bounds.center
-    document.sun((center_x, center_y, bounds.max[2] + 256.0), "45 45 0")
-    document.sky((center_x, center_y, bounds.max[2]))
+    _apply_light(
+        document,
+        preset,
+        (center_x, center_y, bounds.max[2] + 256.0),
+        (center_x, center_y, bounds.max[2]),
+        time,
+    )
 
     for volume in volumes:
         document.teleport_destination(
@@ -744,7 +942,7 @@ def trajectory_map(trajectory: Trajectory) -> MapDocument:
     finish = finish_zone(trajectory)
     if finish is not None:
         for box in room_boxes(finish.room):
-            document.platform(box, ROOM_MATERIAL)
+            document.platform(box, preset.room)
         document.teleport_destination(
             finish.destination,
             finish.destination_targetname,
@@ -760,7 +958,7 @@ def trajectory_map(trajectory: Trajectory) -> MapDocument:
 
     for zone in secret_zones(trajectory):
         for box in room_boxes(zone.room):
-            document.platform(box, ROOM_MATERIAL)
+            document.platform(box, preset.room)
         document.teleport_destination(
             zone.destination,
             zone.destination_targetname,
@@ -773,5 +971,12 @@ def trajectory_map(trajectory: Trajectory) -> MapDocument:
             _angles_string(zone.room.back_heading),
         )
         document.trigger_teleport(zone.room.back_trigger, zone.room.back_target)
+
+    # Room supports stand on the base slab and reuse the room material.
+    for box in room_supports(trajectory, base_top):
+        document.platform(box, preset.room)
+
+    for box in push_pad_boxes(trajectory):
+        document.platform(box, preset.push)
 
     return document

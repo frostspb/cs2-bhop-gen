@@ -22,6 +22,14 @@ from bhop_gen.geometry.trajectory import (
 )
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import linear_map, trajectory_map
+from bhop_gen.themes import (
+    DEFAULT_THEME,
+    DEFAULT_TIME,
+    TIME_DAY,
+    TIME_NAMES,
+    get_time,
+    resolve_theme,
+)
 
 ADDON: str = "bhop_ai"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -87,6 +95,8 @@ def build_document(
     waves: str | None = None,
     ascent_height: int | float | None = None,
     secrets: str | None = None,
+    theme: str | None = None,
+    time: str = DEFAULT_TIME,
 ) -> MapDocument:
     """Pick the layout: the plain linear row only for the default seed without ramps.
 
@@ -96,13 +106,18 @@ def build_document(
     ``waves`` overrides the preset wave mode: ``"off"`` disables tiers
     (``wave_len=None``), ``"push"``/``"ramp"`` enables them with that ascent.
     ``secrets="off"`` disables the hidden side platforms (``secrets_count=0``).
+    ``theme`` is a theme name, ``"random"`` (deterministic from ``seed``) or
+    ``None`` for the default theme.  ``time`` is ``"day"`` (theme light) or
+    ``"night"`` (night sky + cold light preset).
     """
+    time_preset = get_time(time)
     trajectory = build_trajectory(
         count, seed, ramp_every, preset, waves, ascent_height, secrets
     )
+    preset_theme = resolve_theme(theme, seed)
     if trajectory is None:
-        return linear_map(count)
-    return trajectory_map(trajectory)
+        return linear_map(count, theme=preset_theme, time=time_preset)
+    return trajectory_map(trajectory, preset_theme, time=time_preset)
 
 
 def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
@@ -137,6 +152,17 @@ def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
         choices=SECRET_MODES,
         default=None,
         help="hidden side platforms: on (default) or off",
+    )
+    parser.add_argument(
+        "--theme",
+        default=DEFAULT_THEME,
+        help=f"map theme name or 'random' (default: {DEFAULT_THEME})",
+    )
+    parser.add_argument(
+        "--time",
+        choices=TIME_NAMES,
+        default=DEFAULT_TIME,
+        help=f"time of day: {TIME_DAY} (theme light) or night (default: {DEFAULT_TIME})",
     )
     parser.add_argument(
         "--no-validate",
@@ -193,12 +219,18 @@ def _generate(
     waves: str | None = None,
     ascent_height: int | float | None = None,
     secrets: str | None = None,
+    theme: str | None = None,
     validate: bool = True,
+    time: str = DEFAULT_TIME,
 ) -> None:
     """Write ``vmap``; a blocking reachability violation aborts before any write."""
+    time_preset = get_time(time)
     trajectory = build_trajectory(
         count, seed, ramp_every, preset, waves, ascent_height, secrets
     )
+    preset_theme = resolve_theme(theme, seed)
+    print(f"theme: {preset_theme.name}")
+    print(f"time: {time_preset.name}")
     if trajectory is not None and validate:
         report = check_trajectory(trajectory, preset=preset)
         for line in report.lines():
@@ -207,7 +239,11 @@ def _generate(
             raise ValueError(
                 f"reachability: {len(report.violations)} violation(s), no .vmap written"
             )
-    document = linear_map(count) if trajectory is None else trajectory_map(trajectory)
+    document = (
+        linear_map(count, theme=preset_theme, time=time_preset)
+        if trajectory is None
+        else trajectory_map(trajectory, preset_theme, time=time_preset)
+    )
     text = document.dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
@@ -264,7 +300,9 @@ def main(argv: list[str] | None = None) -> int:
                 getattr(args, "waves", None),
                 getattr(args, "ascent_height", None),
                 getattr(args, "secrets", None),
+                getattr(args, "theme", DEFAULT_THEME),
                 validate=_validation_enabled(args),
+                time=getattr(args, "time", DEFAULT_TIME),
             )
         if args.command in ("compile", "all"):
             result = _compile(vmap, cs2_root)

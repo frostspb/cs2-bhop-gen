@@ -164,3 +164,35 @@
 - Fixes: hop gap `<= min(max_gap_for, reach_limit)`; landing platform extended instead of shifted; push `speed = ceil(sqrt(2*800*ascent_height*1.15))` (971 for 512); secret gap within 0.92-1.0 of the reach limit + corridor check; stepped ascent rise <= 48 u (384 -> 8 steps, max 16).
 - After the fixes: 0 violations over 450 maps (push / off / ramp). Suite 279 green, no xfail. Golden waves-off hash `624c3db4...`.
 - Backlog: remove the dead `PUSH_HEIGHT_MARGIN`; expose push speed on `Ascent`; playtest of trigger_push / tier teleports / finish / secrets still pending.
+
+## 2026-12-17 - Playtest tuning, Stage 3.5 (themes), C2 (room supports), Stage 3.4 (day/night)
+
+### Playtest tuning (block A)
+- `geometry/ballistics.py`: `V_ENTRY` easy/medium/hard = 245/275/315 u/s, `REACH_MARGIN` 0.85 -> 0.72; it is now the only source of the entry speeds (`trajectory.PRESETS` no longer duplicates them).
+- Preset gaps: Easy (96, 160), Medium (112, 192), Hard (128, 232); drops unchanged. Reach (`v * t * 0.72`): flat 133 / 149 / 171, at max drop 164 / 197 / 240. Default `TrajectoryParams.gap` follows Medium.
+- Out-of-reach hop: `_drop_for_reach` (closed-form inverse of `reach_limit` in drop) + `_fit_drop_to_gap` raise the drop within the preset range first; the gap is clamped only when the drop range is exhausted. Sweep 50 seeds x 3 presets x off/push/ramp: 0 violations; 1118 drop raises, 516 gap clamps, 3411 unchanged hops.
+- `layouts.PUSHDIR_UP = (-90, 0 0)`: Source pitch is positive downwards, so straight up is -90 (in-engine sign still unverified).
+- Golden waves-off SHA-256 `624c3db4...` -> `ffd75626...`.
+
+### Stage 3.5 - themes
+- `themes.py` (`ThemePreset`, `LightPreset`, `load_themes`, `get_theme`, `resolve_theme`, `validate_themes`) + `data/themes.json`: `greybox_dev` (default), `flat_plastic_lab`, `concrete_facility`, `hazard_industrial`. Slots `base`, `base_alt`, `ramp`, `checkpoint`, `finish`, `push`, `room` + `skyname` + day `light`.
+- Materials: ordinary platforms `base` (every 3rd `base_alt`), columns and base slab `base_alt`, ramps `ramp`, checkpoints `checkpoint`, finish platform `finish`, rooms `room`; triggers are explicitly `materials/tools/toolstrigger.vmat` (the template brush carried `reflectivity_30`).
+- Push pad: 8 u plate on the entry platform top under each push shaft, footprint = shaft XY + 32 u per side, material `push`.
+- cli `--theme random|<name>` (theme key, e.g. `hazard_industrial`); `random` is seeded from the map seed.
+- `tests/test_themes.py`: format, slot uniqueness, determinism, materials in the document; `tests/vpk_tree.py` parses the directory tree of `pak01_dir.vpk` (multi-part VPK: 546 archives, 23,431 `vmat_c`); the existence test is skipped without CS2 (root from `BHOP_CS2_ROOT` or `compiler.runner.DEFAULT_CS2_ROOT`).
+- `hazard_industrial.checkpoint` = `hr_metal_corrugated_001` (no `_green` variant exists in the VPK). Theme contrast is unverified in game: compiled `vmat_c` exposes texture dependencies only, not colours.
+
+### C2 - room supports
+- `layouts.base_slab()`: footprint = bounding rectangle of playable bounds + 512 and every room + 256 (`ROOM_SUPPORT_MARGIN`); Z unchanged.
+- `layouts.room_supports()`: one block per finish/secret room, footprint = room outer AABB, from the floor underside down to the base slab top, material `room`.
+- Room outer min X and the per-tier teleport slab max X lie in the same plane (no volume overlap); `test_room_supports_never_intersect_any_trigger` covers 3 presets x 10 seeds.
+
+### Stage 3.4 - day/night
+- `themes.py`: `TIME_DAY` / `TIME_NIGHT`, `TimePreset`, `TIME_PRESETS`, `get_time`; cli `--time {day,night}` (default `day`).
+- Night: `env_sky` targetname `bh_sky`, skyname `materials/skybox/sky_rain_night_01.vmat`, `tint_color "255 255 255 255"`, `brightnessscale ".25"`; `light_environment` color `170 195 255`, brightness `0.6`, skycolor `110 130 170`, skyintensity `0.8`, `skytexture "bh_sky"`. Structure follows `content/csgo/maps/editor/toolscene_lighting_dark.vmap`; the values are a first pass.
+- `MapDocument.sun` / `sky` accept overrides restricted to prototype keys (`SUN_OVERRIDE_KEYS`, `SKY_OVERRIDE_KEYS`). No point lights: `light_spot` is not defined in the CS2 FGDs and `light_omni2` has no Hammer reference in the install (only `light_rect` / `light_barn` in `train_zoo`).
+- Day output is byte-identical to the previous build (masked golden hashes in `tests/test_time.py`).
+
+### Verification
+- Suite 279 -> 300 passed.
+- `bhop_test_v5` (medium, seed 3, count 24, `hazard_industrial`, night) and `bhop_test_v5_day` (same, day): reachability OK, 34 compiled / 0 failed, 492 s and 509 s, VPK 20.7 MB, published to `game/csgo/maps`. In-game playtest pending: push sign, hop distances, tier teleports, finish, secrets, theme contrast, night readability (the push pad is not covered by the validator).

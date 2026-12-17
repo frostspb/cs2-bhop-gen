@@ -21,7 +21,13 @@ from bhop_gen.geometry.trajectory import (
     max_gap_for,
     wrap_angle,
 )
-from bhop_gen.layouts import architecture_boxes, trajectory_map, zone_boxes
+from bhop_gen.layouts import (
+    architecture_boxes,
+    push_pad_boxes,
+    room_supports,
+    trajectory_map,
+    zone_boxes,
+)
 
 
 def _wave_params(preset: Difficulty, ascent: str, seed: int, count: int = 25, **overrides):
@@ -307,7 +313,7 @@ def test_waves_off_is_identical_to_previous_output() -> None:
         )
     )
     assert hashlib.sha256(canonical.encode()).hexdigest() == (
-        "624c3db4997d485783f0f59cb4da8519946268999b07461d7f9a7313e5bdfbb1"
+        "ffd75626c989961480908e34c57a9d270dc3f46b19342f20d7b06ea0bcdd4b1d"
     )
     assert traj.tiers == ()
     assert traj.ascents == ()
@@ -418,6 +424,11 @@ def test_bounds_and_trajectory_map_smoke() -> None:
 
     document = trajectory_map(traj)
     expected_meshes = (
-        len(traj.platforms) + len(traj.ramps) + len(architecture_boxes(traj)) + len(zone_boxes(traj))
+        len(traj.platforms)
+        + len(traj.ramps)
+        + len(architecture_boxes(traj))
+        + len(zone_boxes(traj))
+        + len(room_supports(traj))
+        + len(push_pad_boxes(traj))
     )
     assert len(document.world_meshes()) == expected_meshes

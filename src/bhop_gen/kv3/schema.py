@@ -38,6 +38,7 @@ TARGET_KEY: Final = "target"
 MATERIALS_KEY: Final = "materials"
 SKYNAME_KEY: Final = "skyname"
 MATERIAL_PREFIX: Final = "materials/"
+TRIGGER_MATERIAL: Final = "materials/tools/toolstrigger.vmat"
 NODE_ID_KEY: Final = "nodeID"
 ORIGIN_KEY: Final = "origin"
 ANGLES_KEY: Final = "angles"
@@ -54,6 +55,29 @@ SKY_CLASSNAME: Final = "env_sky"
 TELEPORT_DESTINATION_CLASSNAME: Final = "info_teleport_destination"
 TRIGGER_TELEPORT_CLASSNAME: Final = "trigger_teleport"
 TRIGGER_PUSH_CLASSNAME: Final = "trigger_push"
+
+#: ``light_environment`` prototype properties ``sun()`` may override (theme day
+#: light and the Stage 3.4 night preset); every key exists in the template.
+SUN_OVERRIDE_KEYS: Final = frozenset(
+    {
+        "color",
+        "brightness",
+        "skycolor",
+        "skyintensity",
+        "skytexture",
+        "skytexturescale",
+    }
+)
+
+#: ``env_sky`` prototype properties ``sky()`` may override.
+SKY_OVERRIDE_KEYS: Final = frozenset(
+    {
+        SKYNAME_KEY,
+        TARGETNAME_KEY,
+        "tint_color",
+        "brightnessscale",
+    }
+)
 
 #: ``trigger_teleport`` prototype properties that do not exist on ``trigger_push``.
 TRIGGER_PUSH_DROPPED_KEYS: Final = frozenset(
@@ -122,6 +146,33 @@ def _set_vec3(element: Element, key: str, values: Vec3) -> None:
     element.set(key, format_vec3(values), "vector3")
 
 
+def _check_rgb(value: str, key: str) -> str:
+    """Validate a ``"r g b"`` light colour string (three numeric components)."""
+    text = str(value)
+    parts = text.split()
+    if len(parts) != 3:
+        raise ValueError(f"{key} must be a 3-component 'r g b' colour, got {value!r}")
+    try:
+        for part in parts:
+            float(part)
+    except ValueError:
+        raise ValueError(f"{key} colour components must be numeric, got {value!r}") from None
+    return text
+
+
+def _apply_overrides(
+    entity: Element, allowed: frozenset[str], overrides: dict[str, str | None]
+) -> None:
+    """Set ``overrides`` on ``entity_properties`` as strings; reject unknown keys."""
+    properties = _properties(entity)
+    for key, value in overrides.items():
+        if value is None:
+            continue
+        if key not in allowed or properties.get(key) is None:
+            raise ValueError(f"{entity_classname(entity)} has no overridable property {key!r}")
+        properties.set(key, str(value), "string")
+
+
 def _max_node_id(*elements: Element) -> int:
     highest = 0
     for element in elements:
@@ -139,6 +190,16 @@ def _split_document(elements: list[Element]) -> tuple[Element, Element]:
     if prefix is None or root is None:
         raise ValueError(f"document must contain {PREFIX_TYPE!r} and {ROOT_TYPE!r}")
     return prefix, root
+
+
+def _set_mesh_material(mesh: Element, material: str | None) -> None:
+    """Override ``meshData.materials`` when ``material`` is given."""
+    if material is None:
+        return
+    mesh_data = mesh.get("meshData")
+    if not isinstance(mesh_data, Element):
+        raise ValueError(f"{MESH_TYPE} without a meshData element")
+    mesh_data.set(MATERIALS_KEY, [material], "string_array")
 
 
 def _wedge_reference(text: str) -> Element:
@@ -258,17 +319,70 @@ class MapDocument:
             entity.set(ANGLES_KEY, angles, "qangle")
         return self._attach(entity)
 
-    def sun(self, origin: Vec3, angles: str) -> Element:
-        """``light_environment`` at ``origin`` with ``angles`` (``"pitch yaw roll"``)."""
+    def sun(
+        self,
+        origin: Vec3,
+        angles: str,
+        *,
+        color: str | None = None,
+        brightness: str | None = None,
+        skyintensity: str | None = None,
+        skycolor: str | None = None,
+        skytexture: str | None = None,
+        skytexturescale: str | None = None,
+    ) -> Element:
+        """``light_environment`` at ``origin`` with ``angles`` (``"pitch yaw roll"``).
+
+        ``color``, ``brightness``, ``skyintensity``, ``skycolor``, ``skytexture``
+        and ``skytexturescale`` optionally override the template day-light
+        properties (theme light values or the night preset); ``None`` keeps the
+        template values.  Only keys present on the template prototype are
+        accepted; colours are ``"r g b"`` strings.
+        """
         entity = clone(self._prototype(SUN_CLASSNAME))
         _set_vec3(entity, ORIGIN_KEY, origin)
         entity.set(ANGLES_KEY, angles, "qangle")
+        _apply_overrides(
+            entity,
+            SUN_OVERRIDE_KEYS,
+            {
+                "color": None if color is None else _check_rgb(color, "color"),
+                "brightness": brightness,
+                "skycolor": None if skycolor is None else _check_rgb(skycolor, "skycolor"),
+                "skyintensity": skyintensity,
+                "skytexture": skytexture,
+                "skytexturescale": skytexturescale,
+            },
+        )
         return self._attach(entity)
 
-    def sky(self, origin: Vec3) -> Element:
-        """``env_sky`` at ``origin`` (keeps the template skyname)."""
+    def sky(
+        self,
+        origin: Vec3,
+        skyname: str | None = None,
+        *,
+        targetname: str | None = None,
+        tint_color: str | None = None,
+        brightnessscale: str | None = None,
+    ) -> Element:
+        """``env_sky`` at ``origin``, optionally with a theme ``skyname`` material.
+
+        ``targetname``, ``tint_color`` and ``brightnessscale`` optionally
+        override the template sky properties (night preset); ``None`` keeps
+        the template values.
+        """
         entity = clone(self._prototype(SKY_CLASSNAME))
         _set_vec3(entity, ORIGIN_KEY, origin)
+        _apply_overrides(
+            entity,
+            SKY_OVERRIDE_KEYS,
+            {
+                SKYNAME_KEY: skyname,
+                TARGETNAME_KEY: targetname,
+                "tint_color": tint_color,
+                "brightnessscale": brightnessscale,
+            },
+        )
         return self._attach(entity)
 
     def teleport_destination(
@@ -290,20 +404,19 @@ class MapDocument:
         later; ``None`` keeps the template material.
         """
         mesh = self._attach(scale_box(self._platform_prototype, box))
-        if material is not None:
-            mesh_data = mesh.get("meshData")
-            if not isinstance(mesh_data, Element):
-                raise ValueError(f"{MESH_TYPE} without a meshData element")
-            mesh_data.set(MATERIALS_KEY, [material], "string_array")
+        _set_mesh_material(mesh, material)
         return mesh
 
-    def ramp(self, ramp: SurfRamp) -> Element:
+    def ramp(self, ramp: SurfRamp, material: str | None = None) -> Element:
         """World-level wedge brush shaped for ``ramp`` (the prototype stays untouched).
 
         ``wedge_mesh`` clones the stored prototype, so every call returns an
-        independent mesh with fresh ids.
+        independent mesh with fresh ids; ``material`` optionally overrides the
+        ramp brush material (a ``materials/...`` path).
         """
-        return self._attach(wedge_mesh(self._wedge_prototype, ramp))
+        mesh = self._attach(wedge_mesh(self._wedge_prototype, ramp))
+        _set_mesh_material(mesh, material)
+        return mesh
 
     def trigger_teleport(self, box: Box, target: str) -> Element:
         """``trigger_teleport`` owning one brush that fills ``box`` and teleports to ``target``."""
@@ -312,6 +425,7 @@ class MapDocument:
         if not isinstance(children, list) or not children:
             raise ValueError(f"{TRIGGER_TELEPORT_CLASSNAME} without a brush child")
         mesh = scale_box(children[0], box)  # sets the mesh origin to box.center
+        _set_mesh_material(mesh, TRIGGER_MATERIAL)
         entity.set(CHILDREN_KEY, [mesh], "element_array")
         _set_vec3(entity, ORIGIN_KEY, box.center)
         _properties(entity).set(TARGET_KEY, target, "string")
@@ -342,6 +456,7 @@ class MapDocument:
         if not isinstance(children, list) or not children:
             raise ValueError(f"{TRIGGER_TELEPORT_CLASSNAME} without a brush child")
         mesh = scale_box(children[0], box)
+        _set_mesh_material(mesh, TRIGGER_MATERIAL)
         entity.set(CHILDREN_KEY, [mesh], "element_array")
         _set_vec3(entity, ORIGIN_KEY, box.center)
 

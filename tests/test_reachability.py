@@ -121,15 +121,16 @@ def test_flight_time_solves_the_jump_parabola() -> None:
 
 
 def test_reach_limit_and_preset_entry_speeds() -> None:
-    assert reach_limit(310.0, 0.0) == pytest.approx(310.0 * 0.755 * REACH_MARGIN)
-    assert reach_limit(310.0, 0.0) == pytest.approx(198.94, abs=1e-2)
-    assert reach_limit(310.0, -64.0) is None
-    assert v_entry_for("easy") == 270.0
-    assert v_entry_for(Difficulty.MEDIUM) == 310.0
-    assert v_entry_for("hard") == 350.0
+    assert reach_limit(275.0, 0.0) == pytest.approx(275.0 * 0.755 * REACH_MARGIN)
+    assert reach_limit(275.0, 0.0) == pytest.approx(149.49, abs=1e-2)
+    assert reach_limit(275.0, -64.0) is None
+    assert v_entry_for("easy") == 245.0
+    assert v_entry_for(Difficulty.MEDIUM) == 275.0
+    assert v_entry_for("hard") == 315.0
     assert v_entry_for(None) == V_ENTRY[Difficulty.MEDIUM]
     assert set(V_ENTRY) == set(Difficulty)
     assert FIRST_HOP_V_ENTRY == 250.0
+    assert REACH_MARGIN == 0.72
 
 
 # --- rule 1: ballistic hop i -> i + 1 ---------------------------------------
@@ -156,21 +157,21 @@ def test_rule1_flags_a_gap_beyond_the_ballistic_reach() -> None:
     assert violation.severity == "warning"
     assert violation.segment_index == 1
     assert violation.data["gap"] == 388.0
-    assert violation.data["limit"] == pytest.approx(reach_limit(310.0, 0.0))
+    assert violation.data["limit"] == pytest.approx(reach_limit(275.0, 0.0))
     # A margin warning never blocks a compile, but the report is not ``ok``.
     assert not report.blocks_compile
     assert report.ok is False
 
 
 def test_rule1_uses_the_hard_first_hop_entry_speed() -> None:
-    # 180 u is beyond the 250 u/s warm-up reach (~160) but inside the 310 u/s one.
+    # 140 u is beyond the 250 u/s warm-up reach (~136) but inside the 275 u/s one (~149).
     platforms = [
         _platform(0, (0.0, 0.0, 0.0)),
-        _platform(1, (692.0, 0.0, 0.0)),
-        _platform(2, (1384.0, 0.0, 0.0)),
+        _platform(1, (652.0, 0.0, 0.0)),
+        _platform(2, (1304.0, 0.0, 0.0)),
     ]
     report = check_trajectory(
-        _trajectory(platforms, [_flat_hop(0, 180.0), _flat_hop(1, 180.0)]),
+        _trajectory(platforms, [_flat_hop(0, 140.0), _flat_hop(1, 140.0)]),
         preset="medium",
     )
     assert _codes(report) == {"hop_unreachable": 1}
