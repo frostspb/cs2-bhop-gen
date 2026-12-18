@@ -28,7 +28,7 @@ and support structures.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import sqrt
+from math import hypot, sqrt
 from typing import Dict, List, Mapping, Sequence, Set, Tuple
 
 from .aabb import Aabb, Vec2, Vec3, overlap
@@ -37,13 +37,17 @@ from .ballistics import (
     FIRST_HOP_V_ENTRY,
     JUMP_VZ,
     PLAYER_SIZE,
+    PUSH_LANDING_EDGE_MARGIN,
+    PUSH_OVERSHOOT_MAX,
     PUSH_REACH_MARGIN,
     RAMP_LANDING_MARGIN,
     REACH_MARGIN,
     SV_GRAVITY,
     V_ENTRY,
     apex_height,
+    edge_gap_2d,
     flight_time,
+    push_arc_hit,
     reach_limit,
     v_entry_for,
 )
@@ -60,19 +64,26 @@ _EPS: float = 1e-6
 #: Rule 4 layout clearance specs (Stage 3.3b validation).
 TELEPORT_TOP_CLEARANCE_MIN: float = 160.0
 PUSH_EXIT_CLEARANCE_Z: float = 96.0
-PUSH_EXIT_GAP_MAX: float = 64.0
+PUSH_EXIT_GAP_MAX: float = 256.0
 DESTINATION_HEIGHT_MIN: float = 16.0
 DESTINATION_HEIGHT_MAX: float = 32.0
-WORLD_SAFE_LIMIT: float = 24576.0
+WORLD_SAFE_LIMIT: float = 16000.0
+
+#: Samples along a segment's XY line for the catcher (fall trigger) rule.
+CATCHER_SAMPLES: int = 16
 
 __all__ = [
+    "CATCHER_SAMPLES",
     "FIRST_HOP_V_ENTRY",
     "JUMP_VZ",
+    "PUSH_LANDING_EDGE_MARGIN",
+    "PUSH_OVERSHOOT_MAX",
     "PUSH_REACH_MARGIN",
     "RAMP_LANDING_MARGIN",
     "REACH_MARGIN",
     "SV_GRAVITY",
     "V_ENTRY",
+    "WORLD_SAFE_LIMIT",
     "apex_height",
     "flight_time",
     "reach_limit",
@@ -651,7 +662,7 @@ def _check_room_perimeter(
     zones: Sequence,
     violations: List[Violation],
 ) -> None:
-    """Rule 4 warning: finish/secret rooms and supports stay inside +-WORLD_SAFE_LIMIT."""
+    """Rule 4: finish/secret rooms and supports stay inside +-WORLD_SAFE_LIMIT (blocking)."""
     try:
         from bhop_gen.layouts import room_boxes, room_outer_aabb, room_supports
     except Exception:  # noqa: BLE001 - diagnostics must not crash on a layout quirk
@@ -705,7 +716,7 @@ def _check_room_perimeter(
                         f"max {tuple(round(value, 1) for value in high)})"
                     ),
                     {"item": label, "min": low, "max": high},
-                    severity="warning",
+                    severity="error",
                 )
             )
 
@@ -812,6 +823,22 @@ def check_trajectory(
             )
         else:
             edges[segment.start].add(segment.end)
+        # Bug 6: diagonal transitions are limited by the real nearest-edge
+        # distance between the two AABBs (hypotenuse), not by one axis.
+        gap_2d = edge_gap_2d(departure.aabb, landing.aabb)
+        if segment.gap <= limit + _EPS and gap_2d > limit + _EPS:
+            violations.append(
+                Violation(
+                    "hop_diagonal_unreachable",
+                    index,
+                    (
+                        f"segment {index}: 2D edge gap {gap_2d:.1f} > reach "
+                        f"{limit:.1f} (axis gap {segment.gap:.1f})"
+                    ),
+                    {"gap": gap_2d, "limit": limit, "axis_gap": segment.gap},
+                    severity="error",
+                )
+            )
 
     # --- rule 3: surf ramp landing points ----------------------------------
     for index, ramp in trajectory.ramps:
@@ -853,31 +880,99 @@ def check_trajectory(
 
     # --- rule 3: push ascents ---------------------------------------------
     for ascent in trajectory.ascents:
-        if ascent.kind != "push":
+        if ascent.kind != "push" or ascent.shaft_aabb is None:
             continue
         segment = segments[ascent.receiving_segment]
         entry = platforms[segment.start]
         receiver = platforms[segment.end]
         height = receiver.center[2] - entry.center[2]
-        speed = _push_speed(trajectory, ascent)
-        reach = speed * speed / (2.0 * SV_GRAVITY)
-        required = height * PUSH_REACH_MARGIN
-        if reach < required - _EPS:
+        # Bug 5: check the real push arc (analytic speed, tick factor 1.0).  The
+        # launch sits on the entry platform top under the shaft centre; the
+        # integer speed emitted on the entity is divided by 0.88 for the tick
+        # impulse and is never used here.
+        from .ballistics import push_solution  # noqa: PLC0415 - flat import list above
+
+        shaft = ascent.shaft_aabb
+        solution = None
+        try:
+            from bhop_gen.layouts import push_trigger_spec  # noqa: PLC0415
+
+            solution = getattr(push_trigger_spec(trajectory, ascent), "solution", None)
+        except Exception:  # noqa: BLE001 - diagnostics must not crash on a layout quirk
+            solution = None
+        if solution is None:
+            solution = push_solution(
+                (shaft.center[0], shaft.center[1], entry.center[2]),
+                receiver.center[2],
+                (receiver.center[0], receiver.center[1]),
+            )
+        landing_x, landing_y = solution.landing_xy
+        edge_margin = min(
+            landing_x - receiver.aabb.min[0],
+            receiver.aabb.max[0] - landing_x,
+            landing_y - receiver.aabb.min[1],
+            receiver.aabb.max[1] - landing_y,
+        )
+        if edge_margin < PUSH_LANDING_EDGE_MARGIN - _EPS:
             violations.append(
                 Violation(
-                    "push_underpowered",
+                    "push_landing_off_receiver",
                     ascent.receiving_segment,
                     (
-                        f"segment {ascent.receiving_segment}: push speed {speed} reaches "
-                        f"{reach:.1f} u < {required:.1f} u ({PUSH_REACH_MARGIN} * {height:.1f})"
+                        f"segment {ascent.receiving_segment}: push landing point has "
+                        f"{edge_margin:.1f} u edge margin (< {PUSH_LANDING_EDGE_MARGIN:.0f})"
                     ),
                     {
-                        "speed": speed,
-                        "reach": reach,
-                        "required": required,
-                        "height": height,
+                        "margin": edge_margin,
+                        "landing": (landing_x, landing_y),
+                        "receiver": receiver.index,
                     },
-                    severity="warning",
+                    severity="error",
+                )
+            )
+        overshoot = abs(
+            solution.run
+            - hypot(
+                receiver.center[0] - solution.launch[0],
+                receiver.center[1] - solution.launch[1],
+            )
+        )
+        if overshoot > PUSH_OVERSHOOT_MAX + _EPS:
+            violations.append(
+                Violation(
+                    "push_overshoot",
+                    ascent.receiving_segment,
+                    (
+                        f"segment {ascent.receiving_segment}: push overshoot {overshoot:.1f} u "
+                        f"exceeds {PUSH_OVERSHOOT_MAX:.0f}"
+                    ),
+                    {"overshoot": overshoot, "max": PUSH_OVERSHOOT_MAX},
+                    severity="error",
+                )
+            )
+        # 32x32x72 player AABB swept along the arc; the receiver itself counts
+        # as an obstacle so an arc that clips its near edge is rejected.
+        hit = push_arc_hit(
+            solution,
+                [(f"platform {i}", p.aabb) for i, p in enumerate(platforms) if i != segment.start]
+                + list(extra_boxes),
+        )
+        if hit is not None:
+            sample_index, hit_label, hit_box = hit
+            violations.append(
+                Violation(
+                    "push_corridor_blocked",
+                    ascent.receiving_segment,
+                    (
+                        f"segment {ascent.receiving_segment}: push arc player AABB hits "
+                        f"{hit_label} at sample {sample_index}/{CORRIDOR_SAMPLES - 2}"
+                    ),
+                    {
+                        "sample": sample_index,
+                        "obstacle": hit_label,
+                        "box": hit_box,
+                    },
+                    severity="error",
                 )
             )
         edges[segment.start].add(segment.end)
@@ -957,7 +1052,7 @@ def check_trajectory(
                             "delta_z": delta_z,
                             "v_entry": entry_speed,
                         },
-                        severity="warning",
+                        severity="error",
                     )
                 )
             hit = _corridor_hit(
@@ -1051,8 +1146,109 @@ def check_trajectory(
         trajectory, volumes, finish, zones, platforms, violations
     )
     _check_room_perimeter(trajectory, finish, zones, violations)
+    _check_catcher(trajectory, volumes, platforms, violations)
 
     return ReachabilityReport(tuple(violations))
+
+
+def _safety_trigger(trajectory: Trajectory, volumes: Sequence):
+    """Whole-map fall catcher from :mod:`bhop_gen.layouts` (``None`` when absent)."""
+    try:
+        from bhop_gen.layouts import safety_trigger
+
+        return safety_trigger(trajectory, volumes)
+    except Exception:  # noqa: BLE001 - diagnostics must not crash on a layout quirk
+        return None
+
+
+def _base_top(trajectory: Trajectory, volumes: Sequence) -> float | None:
+    """Top Z of the base slab (``None`` when the layout emits no slab)."""
+    try:
+        from bhop_gen.layouts import base_slab
+
+        base = base_slab(trajectory, volumes)
+    except Exception:  # noqa: BLE001
+        return None
+    if base is None:
+        return None
+    return _box_top(base)
+
+
+def _check_catcher(
+    trajectory: Trajectory,
+    volumes: Sequence,
+    platforms: Sequence,
+    violations: List[Violation],
+) -> None:
+    """Rule 5: a fall trigger strictly above the base slab lies under every segment.
+
+    Per-tier catcher slabs plus the whole-map safety trigger must cover the XY
+    line from every take-off point to its landing centre; a catcher whose top
+    is not above the base slab cannot catch anything.
+    """
+    base_top = _base_top(trajectory, volumes)
+    if base_top is None:
+        return
+    catchers: List[Tuple[str, Aabb]] = []
+    for volume in volumes:
+        for box in _volume_boxes(volume):
+            catchers.append(
+                (f"tier {getattr(volume, 'tier_index', '?')} catcher", Aabb.from_box(box))
+            )
+    safety = _safety_trigger(trajectory, volumes)
+    if safety is not None and getattr(safety, "box", None) is not None:
+        catchers.append(("safety trigger", Aabb.from_box(safety.box)))
+    for label, catcher in catchers:
+        if catcher.max[2] <= base_top + _EPS:
+            violations.append(
+                Violation(
+                    "catcher_below_base",
+                    None,
+                    (
+                        f"{label} top {catcher.max[2]:.1f} is not above the base slab "
+                        f"top {base_top:.1f}"
+                    ),
+                    {"item": label, "top": catcher.max[2], "base_top": base_top},
+                    severity="error",
+                )
+            )
+    for index, segment in enumerate(trajectory.segments):
+        if not (0 <= segment.start < len(platforms) and 0 <= segment.end < len(platforms)):
+            continue
+        departure = platforms[segment.start]
+        landing = platforms[segment.end]
+        start = _takeoff(departure, unit_direction(departure.heading))
+        finish_point = (landing.center[0], landing.center[1])
+        for sample_index in range(CATCHER_SAMPLES):
+            frac = sample_index / (CATCHER_SAMPLES - 1)
+            x = start[0] + (finish_point[0] - start[0]) * frac
+            y = start[1] + (finish_point[1] - start[1]) * frac
+            covered = any(
+                catcher.min[0] - _EPS <= x <= catcher.max[0] + _EPS
+                and catcher.min[1] - _EPS <= y <= catcher.max[1] + _EPS
+                and catcher.max[2] > base_top + _EPS
+                and catcher.max[2] < departure.center[2]
+                for _, catcher in catchers
+            )
+            if not covered:
+                violations.append(
+                    Violation(
+                        "segment_without_catcher",
+                        index,
+                        (
+                            f"segment {index}: no fall trigger above the base slab "
+                            f"under sample {sample_index}/{CATCHER_SAMPLES - 1} "
+                            f"({x:.0f}, {y:.0f})"
+                        ),
+                        {
+                            "sample": sample_index,
+                            "point": (x, y),
+                            "base_top": base_top,
+                        },
+                        severity="error",
+                    )
+                )
+                break
 
 
 # --- lazy layout accessors (layouts imports trajectory; keep this local) ----

@@ -6,7 +6,7 @@ import pytest
 
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap, overlap_mask, separation
 from bhop_gen.geometry.ramps import flight_time, landing_point
-from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z
+from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z, PUSH_EXIT_GAP_MAX
 from bhop_gen.geometry.trajectory import (
     ASCENT_RAMP_MIN_RISE,
     ASCENT_RAMP_STEP_RISE_MAX,
@@ -16,6 +16,8 @@ from bhop_gen.geometry.trajectory import (
     CLEARANCE_Z_MIN,
     DEFAULT_WAVE_LEN,
     PUSH_EXIT_GAP,
+    PUSH_GAP_STEP,
+    PUSH_RECEIVER_SIZE,
     Difficulty,
     TrajectoryParams,
     generate,
@@ -192,15 +194,19 @@ def test_push_ascent_reserves_shaft(preset: Difficulty) -> None:
 
             # The receiver never covers the shaft exit: it is shifted forward
             # along the push heading's dominant XY axis so its near edge keeps
-            # PUSH_EXIT_GAP from the shaft footprint.
+            # at least PUSH_EXIT_GAP from the shaft footprint, widened in
+            # PUSH_GAP_STEP increments (up to PUSH_EXIT_GAP_MAX) when the wider
+            # receiver needs more run for the directed arc to clear its edge.
             direction = unit_direction(entry.heading)
             axis = 0 if abs(direction[0]) >= abs(direction[1]) else 1
             sign = 1.0 if direction[axis] >= 0.0 else -1.0
-            assert receiver.center[axis] - entry.center[axis] == pytest.approx(
-                sign * (shaft.size[axis] / 2.0 + PUSH_EXIT_GAP + receiver.size[axis] / 2.0)
-            )
+            offset = sign * (receiver.center[axis] - entry.center[axis])
+            gap = offset - shaft.size[axis] / 2.0 - receiver.size[axis] / 2.0
+            assert PUSH_EXIT_GAP - 1e-6 <= gap <= PUSH_EXIT_GAP_MAX + 1e-6
+            step_rem = (gap - PUSH_EXIT_GAP) % PUSH_GAP_STEP
+            assert min(step_rem, PUSH_GAP_STEP - step_rem) == pytest.approx(0.0, abs=1e-6)
             assert receiver.center[1 - axis] == pytest.approx(entry.center[1 - axis])
-            assert receiver.size[axis] >= shaft.size[axis]
+            assert receiver.size[axis] >= PUSH_RECEIVER_SIZE - 1e-6
             dx = max(
                 receiver.aabb.min[0] - shaft.max[0],
                 shaft.min[0] - receiver.aabb.max[0],
@@ -211,7 +217,7 @@ def test_push_ascent_reserves_shaft(preset: Difficulty) -> None:
                 shaft.min[1] - receiver.aabb.max[1],
                 0.0,
             )
-            assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
+            assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(gap)
 
             # The prism above the shaft exit stays free of every solid.
             prism = Aabb(
@@ -338,7 +344,7 @@ def test_waves_off_is_identical_to_previous_output() -> None:
         )
     )
     assert hashlib.sha256(canonical.encode()).hexdigest() == (
-        "4df5f3a7a95badee38513cd720e57323db61485a17f7b2580910d0a28d9e1ee1"
+        "1fd452e29f5d2475fc7f0838506acd5ad9dc390b64e0b2a7a91db45fc3e6d6f4"
     )
     assert traj.tiers == ()
     assert traj.ascents == ()

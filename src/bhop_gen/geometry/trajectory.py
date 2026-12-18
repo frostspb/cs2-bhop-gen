@@ -46,7 +46,10 @@ from .ballistics import (
     REACH_MARGIN,
     SV_GRAVITY,
     V_ENTRY,
+    push_arc_hit,
+    push_solution,
     reach_limit,
+    solve_push,
 )
 import math
 import random
@@ -142,12 +145,21 @@ ASCENT_RAMP_STEPS_MAX: int = 16
 #: shaft footprint in XY, and the prism above the shaft up to
 #: ``PUSH_EXIT_CLEARANCE_Z`` above the receiver top stays free of every solid.
 #:
-#: The numbers behind ``PUSH_EXIT_GAP = 48`` (CS2 gravity 800, ascent 512 u,
-#: PUSH_REACH_MARGIN 1.15 -> speed 971 u/s): the apex is 77.3 u above the
-#: receiver top and the flight stays above it for 0.879 s, i.e. 219.8 u of air
-#: drift at the 250 u/s bhop air speed against the ~96 u needed from the shaft
-#: centre to the receiver edge.
-PUSH_EXIT_GAP: float = 48.0
+#: The numbers behind ``PUSH_EXIT_GAP = 192`` (CS2 gravity 800, ascent 512 u,
+#: apex clearance 64 -> vz 960 u/s, flight 1.6 s, emitted speed 869 u/s): a
+#: probe scan of the shaft-to-receiver gap G = 16..1024 step 16 over ascent
+#: heights H = 256..768 shows the 256 x 256 receiver only clears its near edge
+#: from G >= 160 (the tightest height, H = 768) with the 64 u apex arc and stays
+#: clear up to the scan bound.  192 is the smallest multiple of 16 that keeps a
+#: 32 u margin over that floor.
+PUSH_EXIT_GAP: float = 192.0
+
+#: Gap increment (u) tried when ``PUSH_EXIT_GAP`` is too tight for the receiver.
+PUSH_GAP_STEP: float = 16.0
+
+#: Minimum XY footprint (u) of a push receiver.  A wider base landing keeps its
+#: own size: the effective receiver is the per-axis max of the two.
+PUSH_RECEIVER_SIZE: float = 256.0
 #: Legacy knob of the old centred-above receiver (shaft inset into the
 #: receiver).  Retained only because ``bhop_gen.layouts`` imports it; the
 #: generator no longer insets anything.
@@ -155,6 +167,10 @@ ASCENT_RECEIVER_MARGIN: float = 32.0
 ASCENT_SHAFT_SIZE: float = 96.0
 ASCENT_SHAFT_MIN_SIZE: float = 64.0
 TURN_EPS: float = 1e-6
+
+#: Distance ahead (u) used by the course steering to test whether a hop leaves
+#: ``+-TrajectoryParams.course_soft_limit``.
+COURSE_LOOKAHEAD: float = 1000.0
 CLEARANCE_Z_EPS: float = 1e-6
 
 #: Rest checkpoint platform minimum XY footprint (Stage 3.2b).  A checkpoint
@@ -173,6 +189,29 @@ FINISH_SIZE: Tuple[float, float] = (256.0, 256.0)
 SPAWN_SPACING: float = 80.0
 SPAWN_MARGIN: float = 64.0
 SPAWN_COLUMNS: int = 3
+
+
+def _push_shaft_gap_pairs() -> Tuple[Tuple[float, float], ...]:
+    """``(shaft size, shaft-to-receiver gap)`` placements tried for a receiver.
+
+    The apex arc clears the receiver's near edge only when that edge is far
+    enough from the launch axis: the arc's horizontal speed grows with the run
+    ``shaft / 2 + gap + receiver_half``, so a wider receiver is crossed earlier
+    and lower.  ``PUSH_EXIT_GAP`` is calibrated for the 256 u footprint, so a
+    wider base landing needs a wider gap; the gap is widened in ``PUSH_GAP_STEP``
+    increments up to the validator's ``PUSH_EXIT_GAP_MAX`` (the generator never
+    emits a gap the validator would reject).
+    """
+    from .reachability import PUSH_EXIT_GAP_MAX  # reachability imports this module
+
+    pairs: list[Tuple[float, float]] = []
+    for shaft_size in (ASCENT_SHAFT_SIZE, ASCENT_SHAFT_MIN_SIZE):
+        gap = PUSH_EXIT_GAP
+        while gap < PUSH_EXIT_GAP_MAX - 1e-9:
+            pairs.append((shaft_size, gap))
+            gap += PUSH_GAP_STEP
+        pairs.append((shaft_size, PUSH_EXIT_GAP_MAX))
+    return tuple(pairs)
 
 
 def spawn_grid_offsets(count: int) -> Tuple[Tuple[float, float], ...]:
@@ -606,6 +645,13 @@ class TrajectoryParams:
     gap: Tuple[float, float] = (112.0, 192.0)
     drop: Tuple[float, float] = (0.0, 96.0)
     turn: Tuple[float, float] = (-45.0, 45.0)
+    # Forced turn on the segment leaving each new tier's receiving/checkpoint
+    # platform (cycled by tier index) so a long course folds into a Z shape
+    # instead of stretching into one straight line.
+    tier_turns: Tuple[float, ...] = (90.0, 180.0, -90.0)
+    # A hop that would leave +-course_soft_limit on X or Y takes the mirrored
+    # turn, so the course folds around its start (Z shape, bounded extents).
+    course_soft_limit: float = 5500.0
     clearance: float = 64.0
     max_attempts: int = 64
     max_restarts: int = 16
@@ -848,6 +894,42 @@ def _finalize(trajectory: Trajectory, rng: random.Random) -> Trajectory:
     finish_platform = len(trajectory.platforms) - 1 if trajectory.params.finish else None
     secrets = plan_secrets(trajectory, rng)
     return replace(trajectory, secrets=secrets, finish_platform=finish_platform)
+
+
+def _steer_into_course(
+    prev: Platform,
+    last_heading: float,
+    turn: float,
+    params: "TrajectoryParams",
+    yaw_sign: int = 0,
+    yaw_run: int = 0,
+) -> Tuple[float, float]:
+    """Mirror ``turn`` when the hop would leave ``+-course_soft_limit`` on X or Y.
+
+    Keeps a long course folded around its start so the playable bounds (and
+    the room row beside them) stay inside ``WORLD_SAFE_LIMIT``.  The anti-drift
+    rule wins: the mirrored turn never makes a third same-direction turn.
+    """
+    if abs(turn) < TURN_EPS:
+        return wrap_angle(last_heading + turn), turn
+    heading = wrap_angle(last_heading + turn)
+    d = unit_direction(heading)
+    px, py = prev.center[0], prev.center[1]
+    look = COURSE_LOOKAHEAD
+    limit = params.course_soft_limit
+    nx, ny = px + d[0] * look, py + d[1] * look
+    leaves_x = abs(nx) > limit and abs(nx) > abs(px)
+    leaves_y = abs(ny) > limit and abs(ny) > abs(py)
+    if leaves_x or leaves_y:
+        # Mirror the turn, at the full turn range so a shallow drift is
+        # corrected within a few hops instead of many.
+        magnitude = max(abs(turn), abs(params.turn[0]), abs(params.turn[1]))
+        mirrored = -(magnitude if turn > 0 else -magnitude)
+        if yaw_run >= 2 and yaw_sign != 0 and (mirrored > 0) - (mirrored < 0) == yaw_sign:
+            return heading, turn
+        heading = wrap_angle(last_heading + mirrored)
+        turn = wrap_angle(heading - last_heading)
+    return heading, turn
 
 
 def _sample_turn(
@@ -1286,7 +1368,9 @@ def _generate_waves(
                     drop = float(spec.drop)
                     forced_flip = yaw_run >= 2 and yaw_sign != 0
                     if spec.ascent_kind == "push":
-                        turn = _sample_turn(rng, params, forced_flip, yaw_sign)
+                        # Bug 5 / user spec: the booster always launches along
+                        # the arrival heading, so the push segment never turns.
+                        turn = 0.0
                         gap = 0.0
                     else:
                         if spec.step == 0:
@@ -1303,8 +1387,27 @@ def _generate_waves(
                         gap = rng.uniform(gap_lo, allowed_max_gap)
 
                 heading = wrap_angle(headings[-1] + turn)
-                d = unit_direction(heading)
+                if (
+                    spec.descent
+                    and seg_index > 0
+                    and spec.tier != specs[seg_index - 1].tier
+                ):
+                    # Z-shaped course: the hop leaving a new tier's receiving
+                    # checkpoint platform takes a forced 90/180 degree turn.
+                    # After a push the receiver sits right beside its shaft, so
+                    # a 180 would fold back over the entry: alternate +-90.
+                    turns = params.tier_turns
+                    if specs[seg_index - 1].ascent_kind == "push":
+                        forced = 90.0 if spec.tier % 2 else -90.0
+                    else:
+                        forced = turns[(spec.tier - 1) % len(turns)]
+                    heading = wrap_angle(headings[-1] + forced)
+                    turn = wrap_angle(heading - headings[-1])
                 prev = chain[-1]
+                heading, turn = _steer_into_course(
+                    prev, headings[-1], turn, params, yaw_sign, yaw_run
+                )
+                d = unit_direction(heading)
                 prev_half: Vec2 = (prev.size[0] / 2, prev.size[1] / 2)
                 exit_dist = ray_exit(prev_half, d)
                 earlier_platforms = [p.aabb for p in chain[:-1]]
@@ -1366,14 +1469,22 @@ def _generate_waves(
                     )
                     gap = 0.0
                 else:
-                    dist = 2 * exit_dist + gap
+                    candidate_size = _landing_size(
+                        params, seg_index + 1, checkpoints, base_size=size
+                    )
+                    # Bug 6: the centre distance is the predecessor's exit ray
+                    # plus the gap plus the *landing's* entry ray (platform
+                    # sizes differ for checkpoints/finish), so the nearest-edge
+                    # 2D distance matches the drawn gap.
+                    dist = (
+                        exit_dist
+                        + gap
+                        + ray_exit((candidate_size[0] / 2, candidate_size[1] / 2), d)
+                    )
                     center = (
                         prev.center[0] + d[0] * dist,
                         prev.center[1] + d[1] * dist,
                         prev.center[2] - drop,
-                    )
-                    candidate_size = _landing_size(
-                        params, seg_index + 1, checkpoints, base_size=size
                     )
 
                 if spec.ascent_kind == "push":
@@ -1390,14 +1501,20 @@ def _generate_waves(
                     )
                     axis = 0 if abs(d[0]) >= abs(d[1]) else 1
                     sign = 1.0 if d[axis] >= 0.0 else -1.0
+                    # The directed arc must clear the receiver's near edge: the
+                    # receiver is a fixed 256 u footprint (per axis, never
+                    # smaller than the base landing) and PUSH_EXIT_GAP keeps it
+                    # off the shaft exit; the dense receiver-clear test below
+                    # rejects an arc that still clips the near edge.
+                    receiver_size = (
+                        max(base_receiver_size[0], PUSH_RECEIVER_SIZE),
+                        max(base_receiver_size[1], PUSH_RECEIVER_SIZE),
+                        base_receiver_size[2],
+                    )
                     options: list[tuple[Platform, Aabb | None]] = []
-                    for shaft_size in (ASCENT_SHAFT_SIZE, ASCENT_SHAFT_MIN_SIZE):
-                        receiver_size = (
-                            max(base_receiver_size[0], shaft_size),
-                            max(base_receiver_size[1], shaft_size),
-                            base_receiver_size[2],
-                        )
-                        offset = shaft_size / 2.0 + PUSH_EXIT_GAP + receiver_size[axis] / 2.0
+                    fallback = None
+                    for shaft_size, push_gap in _push_shaft_gap_pairs():
+                        offset = shaft_size / 2.0 + push_gap + receiver_size[axis] / 2.0
                         receiver_center_list = [
                             prev.center[0],
                             prev.center[1],
@@ -1409,9 +1526,7 @@ def _generate_waves(
                             receiver_center_list[1],
                             receiver_center_list[2],
                         )
-                        shaft_height = (
-                            receiver_center[2] - receiver_size[2] - prev.center[2]
-                        )
+                        shaft_height = receiver_center[2] - receiver_size[2] - prev.center[2]
                         if shaft_height <= 0:
                             continue
                         receiver = Platform(
@@ -1436,7 +1551,25 @@ def _generate_waves(
                             ),
                             (shaft_size, shaft_size, shaft_height),
                         )
-                        options.append((receiver, shaft))
+                        launch = (prev.center[0], prev.center[1], prev.center[2])
+                        solution = solve_push(launch, receiver.aabb, samples=401)
+                        if solution is None:
+                            # No allowed apex clearance clears this receiver.
+                            solution = push_solution(launch, receiver.center[2], receiver.center[:2])
+                            hit = ("unclear",)
+                            if fallback is None:
+                                fallback = (receiver, shaft)
+                        else:
+                            hit = push_arc_hit(
+                                solution,
+                                [(f"platform {i}", p.aabb) for i, p in enumerate(chain[:-1])],
+                            )
+                        if hit is None:
+                            options.append((receiver, shaft))
+                        elif fallback is None:
+                            fallback = (receiver, shaft)
+                    if not options and fallback is not None:
+                        options.append(fallback)
                 else:
                     candidate = Platform(
                         index=seg_index + 1,
@@ -1720,8 +1853,11 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                     turn = rng.uniform(params.turn[0], params.turn[1])
                 if segment_index == 0:
                     turn = 0.0
+                prev = chain[-1]
+                heading, turn = _steer_into_course(
+                    prev, headings[-1], turn, params, yaw_sign, yaw_run
+                )
 
-                heading = wrap_angle(headings[-1] + turn)
                 d = unit_direction(heading)
                 prev = chain[-1]
                 prev_half: Vec2 = (prev.size[0] / 2, prev.size[1] / 2)
@@ -1778,9 +1914,14 @@ def generate(params: TrajectoryParams | None = None, **overrides) -> Trajectory:
                     )
                     gap = 0.0  # distance from the ramp's far edge to the platform's leading edge
                 else:
-                    dist = 2 * exit_dist + gap
-                    center = (prev.center[0] + d[0] * dist, prev.center[1] + d[1] * dist, prev.center[2] - drop)
                     candidate_size = _landing_size(params, i, checkpoints, base_size=size)
+                    # Bug 6: see _generate_waves (landing entry ray, not 2*exit).
+                    dist = (
+                        exit_dist
+                        + gap
+                        + ray_exit((candidate_size[0] / 2, candidate_size[1] / 2), d)
+                    )
+                    center = (prev.center[0] + d[0] * dist, prev.center[1] + d[1] * dist, prev.center[2] - drop)
 
                 candidate = Platform(
                     index=i,

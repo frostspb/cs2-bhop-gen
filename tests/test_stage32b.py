@@ -2,22 +2,24 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from math import ceil, hypot, sqrt
+from math import hypot
 from pathlib import Path
 
 import pytest
 
 from bhop_gen.cli import build_document, main
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
+from bhop_gen.geometry.ballistics import PUSH_TICK_FACTOR
 from bhop_gen.geometry.mesh import Box, mesh_world_aabb
-from bhop_gen.geometry.ramps import GRAVITY
-from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z
+from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z, PUSH_EXIT_GAP_MAX
 from bhop_gen.geometry.trajectory import (
     ASCENT_SHAFT_MIN_SIZE,
     ASCENT_SHAFT_SIZE,
     CHECKPOINT_SIZE,
     DEFAULT_WAVE_LEN,
+    PUSH_GAP_STEP,
     PUSH_EXIT_GAP,
+    PUSH_RECEIVER_SIZE,
     SPAWN_SPACING,
     Difficulty,
     TrajectoryParams,
@@ -31,13 +33,12 @@ from bhop_gen.kv3.schema import MapDocument, format_vec3
 from bhop_gen.layouts import (
     push_pad_boxes,
     DESTINATION_HEIGHT,
-    PUSH_REACH_MARGIN,
-    PUSHDIR_UP,
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
     architecture_boxes,
     push_trigger_spec,
     room_supports,
+    safety_trigger,
     spawn_points,
     teleport_volumes,
     trajectory_map,
@@ -143,17 +144,23 @@ def test_push_speed_formula_and_geometry() -> None:
         receiver = traj.platforms[segment.end]
         height = receiver.center[2] - entry.center[2]
         assert height == pytest.approx(params.ascent_height)
-        required = sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN)
-        if height == 512.0:
-            assert required == pytest.approx(970.6, abs=0.1)
-        expected_speed = min(2048, max(1, int(ceil(required - 1e-9))))
-        assert spec.direction == PUSHDIR_UP
-        assert spec.direction == (-90.0, 0.0, 0.0)
-        assert spec.speed == expected_speed
-        if height == 512.0:
-            assert (spec.direction, spec.speed) == (PUSHDIR_UP, 971)
+        # The entity speed is the analytic arc speed scaled by the tick factor
+        # (the old analytic ceil(sqrt(2*g*h*1.15)) formula is gone).
+        assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+        # The arc is directed at the receiver (not straight up) and lands on its
+        # centre top.
+        assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
+        assert spec.solution.landing_xy == pytest.approx(
+            (receiver.center[0], receiver.center[1]), abs=1e-6
+        )
+        assert spec.solution.point_at(spec.solution.flight_time)[2] == pytest.approx(
+            receiver.center[2], abs=1e-6
+        )
+        # The receiver is at least PUSH_RECEIVER_SIZE in XY.
+        assert receiver.size[0] >= PUSH_RECEIVER_SIZE
+        assert receiver.size[1] >= PUSH_RECEIVER_SIZE
         # The receiving platform is raised and shifted forward, never above the
-        # shaft exit (the player launches straight up out of the shaft).
+        # shaft exit (the player launches up out of the shaft towards it).
         shaft = ascent.shaft_aabb
         assert shaft.center[0] == pytest.approx(entry.center[0])
         assert shaft.center[1] == pytest.approx(entry.center[1])
@@ -167,7 +174,8 @@ def test_push_speed_formula_and_geometry() -> None:
             shaft.min[1] - receiver.aabb.max[1],
             0.0,
         )
-        assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
+        gap = (dx * dx + dy * dy) ** 0.5
+        assert PUSH_EXIT_GAP - 1e-6 <= gap <= PUSH_EXIT_GAP_MAX + 1e-6
         assert receiver.aabb.min[2] >= shaft.max[2]
 
 
@@ -198,13 +206,15 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                     direction = unit_direction(entry.heading)
                     axis = 0 if abs(direction[0]) >= abs(direction[1]) else 1
                     sign = 1.0 if direction[axis] >= 0.0 else -1.0
-                    assert receiver.center[axis] - entry.center[axis] == pytest.approx(
-                        sign
-                        * (
-                            shaft.size[axis] / 2.0
-                            + PUSH_EXIT_GAP
-                            + receiver.size[axis] / 2.0
-                        )
+                    # The receiver sits `gap` ahead along the dominant axis; the
+                    # gap widens from PUSH_EXIT_GAP in PUSH_GAP_STEP up to
+                    # PUSH_EXIT_GAP_MAX (a wider receiver needs more room).
+                    offset = abs(receiver.center[axis] - entry.center[axis])
+                    gap = offset - shaft.size[axis] / 2.0 - receiver.size[axis] / 2.0
+                    assert PUSH_EXIT_GAP - 1e-6 <= gap <= PUSH_EXIT_GAP_MAX + 1e-6
+                    step_rem = (gap - PUSH_EXIT_GAP) % PUSH_GAP_STEP
+                    assert min(step_rem, PUSH_GAP_STEP - step_rem) == pytest.approx(
+                        0.0, abs=1e-6
                     )
                     assert receiver.center[1 - axis] == pytest.approx(entry.center[1 - axis])
                     dx = max(
@@ -217,7 +227,7 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                         shaft.min[1] - receiver.aabb.max[1],
                         0.0,
                     )
-                    assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(PUSH_EXIT_GAP)
+                    assert (dx * dx + dy * dy) ** 0.5 == pytest.approx(gap)
                     assert shaft.min[2] == pytest.approx(entry.center[2])
                     assert shaft.max[2] == pytest.approx(
                         receiver.center[2] - receiver.size[2]
@@ -231,33 +241,20 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                             receiver.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z,
                         ),
                     )
-                    for platform in traj.platforms:
+                    # The exit prism was reserved free of every solid placed
+                    # *before* this ascent (later tiers are not re-checked).
+                    for platform in traj.platforms[: entry.index + 1]:
                         assert not overlap(prism, platform.aabb)
-                    for _, ramp in traj.ramps:
+                    for segment, ramp in traj.ramps:
+                        if segment >= ascent.entry_segment:
+                            continue
                         assert not overlap(prism, ramp.aabb)
                     spec = push_trigger_spec(traj, ascent)
-                    expected_speed = min(
-                        2048,
-                        max(
-                            1,
-                            int(
-                                ceil(
-                                    sqrt(
-                                        2.0
-                                        * GRAVITY
-                                        * params.ascent_height
-                                        * PUSH_REACH_MARGIN
-                                    )
-                                    - 1e-9
-                                )
-                            ),
-                        ),
-                    )
-                    assert spec.direction == PUSHDIR_UP
-                    if params.ascent_height == 512.0:
-                        assert spec == type(spec)(PUSHDIR_UP, 971)
-                    else:
-                        assert spec.speed == expected_speed
+                    assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
+                    assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+                    assert spec.solution.point_at(
+                        spec.solution.flight_time
+                    )[2] == pytest.approx(receiver.center[2], abs=1e-6)
 
 
 @pytest.mark.parametrize("height", [512.0, 640.0, 768.0])
@@ -278,21 +275,11 @@ def test_push_speed_formula_other_heights(
             receiver = traj.platforms[segment.end]
             assert receiver.center[2] - entry.center[2] == pytest.approx(height)
             spec = push_trigger_spec(traj, ascent)
-            expected = min(
-                2048,
-                max(
-                    1,
-                    int(
-                        ceil(
-                            sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN) - 1e-9
-                        )
-                    ),
-                ),
+            assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+            assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
+            assert spec.solution.landing_xy == pytest.approx(
+                (receiver.center[0], receiver.center[1]), abs=1e-6
             )
-            assert spec.direction == PUSHDIR_UP
-            assert spec.speed == expected
-            if height == 512.0:
-                assert spec.speed == 971
 
 
 def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> None:
@@ -309,7 +296,8 @@ def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> 
         spec = push_trigger_spec(push_traj, ascent)
         props = _properties(trigger)
         assert props.get("pushdir") == format_vec3(spec.direction)
-        assert props.get("pushdir") == "-90 0 0"
+        # Directed at the receiver: Source 2 pitch is negative (upwards).
+        assert float(props.get("pushdir").split()[0]) < 0.0
         assert props.get("speed") == str(spec.speed)
         assert props.get("triggeronstarttouch") == "0"
         assert props.get("spawnflags") == "4097"
@@ -505,6 +493,9 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     assert set(targets) == set(dest_names)
     assert all(trigger_boxes[name] for name in dest_names)
 
+    # A safety trigger is emitted below the whole map when it fits; it reuses
+    # the first volume's targetname, adding one extra trigger box last.
+    safety = safety_trigger(traj)
     embedded_volume_boxes: list[Aabb] = []
     for volume in expected_volumes:
         assert volume.targetname in destination_origins
@@ -512,7 +503,10 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
             Aabb.from_center_size(box.center, box.size) for box in volume.boxes
         ]
         actual = trigger_boxes.get(volume.targetname, [])
-        assert len(actual) == len(planned) >= 1
+        safety_extra = (
+            1 if safety is not None and safety.targetname == volume.targetname else 0
+        )
+        assert len(actual) == len(planned) + safety_extra >= 1
         for box, planned_box in zip(actual, planned):
             # Each emitted trigger matches one planned split box.
             assert box.min == pytest.approx(planned_box.min, abs=1e-9)

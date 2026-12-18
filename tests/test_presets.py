@@ -129,14 +129,18 @@ def test_generation_uses_gap_rule() -> None:
             assert 0.0 < segment.gap <= params.first_gap_max
         else:
             assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
-        # The recorded gap matches the actual platform distance for flat hops.
+        # The recorded gap matches the actual platform distance for flat hops:
+        # centre distance = predecessor's exit ray + gap + successor's entry ray.
+        # The two rays differ when the footprints differ (e.g. an enlarged ramp
+        # landing, 819.2 u wide, handing off to a regular 512 u platform).
         d = unit_direction(start.heading)
         nxt = traj.platforms[segment.end]
         actual_dist = (
             (nxt.center[0] - start.center[0]) ** 2 + (nxt.center[1] - start.center[1]) ** 2
         ) ** 0.5
         exit_dist = ray_exit((start.size[0] / 2, start.size[1] / 2), d)
-        assert actual_dist == pytest.approx(2 * exit_dist + segment.gap, abs=1e-9)
+        entry_dist = ray_exit((nxt.size[0] / 2, nxt.size[1] / 2), d)
+        assert actual_dist == pytest.approx(exit_dist + segment.gap + entry_dist, abs=1e-9)
 
 
 def test_ramp_entry_offset_sets_back_the_ramp() -> None:

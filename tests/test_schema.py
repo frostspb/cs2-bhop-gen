@@ -311,9 +311,13 @@ def test_trajectory_map_platforms_only() -> None:
     assert sky == pytest.approx((center_x, center_y, lit_bounds.max[2]), abs=1e-9)
 
     triggers = document.entities("trigger_teleport")
-    assert len(triggers) == 1
-    assert _properties(triggers[0]).get("target") == "bh_tp_tier_0"
-    children = triggers[0].get("children")
+    # One per-tier fall volume plus the whole-map safety net (Bug 1-2); the
+    # safety trigger reuses the tier-0 destination as its target.
+    assert len(triggers) == 2
+    tier_trigger = triggers[0]
+    assert _properties(tier_trigger).get("target") == "bh_tp_tier_0"
+    assert _properties(triggers[1]).get("target") == "bh_tp_tier_0"
+    children = tier_trigger.get("children")
     assert isinstance(children, list) and len(children) == 1
     low, high = mesh_world_aabb(children[0])
     # Per-tier fall volumes keep the tier footprint + margin in XY and are

@@ -7,16 +7,29 @@ from math import ceil, sqrt
 from typing import Tuple
 
 from bhop_gen.geometry.aabb import Aabb, overlap
-from bhop_gen.geometry.ballistics import PUSH_REACH_MARGIN
+from bhop_gen.geometry.ballistics import (
+    PUSH_APEX_EXTRA,
+    PUSH_REACH_MARGIN,
+    PUSH_TICK_FACTOR,
+    PushSolution,
+    emitted_push_speed,
+    push_solution,
+    solve_push,
+)
 from bhop_gen.geometry.mesh import Box, fmt_float
 from bhop_gen.geometry.ramps import GRAVITY
-from bhop_gen.geometry.reachability import TELEPORT_TOP_CLEARANCE_MIN, WORLD_SAFE_LIMIT
+from bhop_gen.geometry.reachability import (
+    PUSH_EXIT_CLEARANCE_Z,
+    TELEPORT_TOP_CLEARANCE_MIN,
+    WORLD_SAFE_LIMIT,
+)
 from bhop_gen.geometry.trajectory import (
     ASCENT_RECEIVER_MARGIN,
     Ascent,
     Tier,
     Trajectory,
     spawn_grid_offsets,
+    unit_direction,
 )
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.themes import (
@@ -243,29 +256,38 @@ def _angles_string(heading: float) -> str:
 
 @dataclass(frozen=True)
 class PushTriggerSpec:
-    """``trigger_push`` launch direction (pitch, yaw, roll) and integer speed."""
+    """``trigger_push`` launch direction (pitch, yaw, roll), integer entity speed
+    and the analytic ``PushSolution`` the validator checks (tick factor 1.0)."""
 
     direction: Tuple[float, float, float]
     speed: int
+    solution: PushSolution
+
+
+def push_solution_for(trajectory: Trajectory, ascent: Ascent) -> PushSolution:
+    """Analytic push arc: entry top under the shaft centre -> receiver centre."""
+    segment = trajectory.segments[ascent.receiving_segment]
+    entry = trajectory.platforms[segment.start]
+    receiver = trajectory.platforms[segment.end]
+    shaft = ascent.shaft_aabb
+    launch = (shaft.center[0], shaft.center[1], entry.center[2])
+    solution = solve_push(launch, receiver.aabb)
+    if solution is None:
+        solution = push_solution(launch, receiver.center[2], receiver.center[:2])
+    return solution
 
 
 def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec:
-    """Vertical ballistic push settings for a ``push`` :class:`Ascent`.
+    """Directed ballistic push for a ``push`` :class:`Ascent` (Bug 5).
 
-    A push shaft is always vertical: the launch direction is :data:`PUSHDIR_UP`
-    and the receiving platform is *not* above the shaft (a straight-up launch
-    would hit its underside), it is shifted forward so its nearest edge keeps a
-    horizontal gap from the shaft footprint.  This validates that geometry: the
-    receiver must sit above the shaft exit and the axis-wise gap between the
-    shaft footprint and the receiver must satisfy
-    ``0 < gap <= PUSH_EXIT_GAP_MAX`` (the validator's ``PUSH_EXIT_GAP_MAX``),
-    the generator's ``PUSH_EXIT_GAP`` being the nominal value.
-
-    The required vertical speed makes the ballistic reach cover the rise with
-    the validator's margin: ``reach = speed^2 / (2 g) >= ascent_height *
-    PUSH_REACH_MARGIN`` with CS2 gravity ``g = 800 u/s^2``, so
-    ``speed = ceil(sqrt(2 * g * ascent_height * PUSH_REACH_MARGIN))``; the
-    integer speed is clamped to ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.
+    The launch point is the entry platform top under the shaft centre and the
+    arc is solved to land on the receiver centre with ``PUSH_APEX_EXTRA`` of
+    apex clearance above it.  ``direction`` is the Source 2 ``pushdir`` (pitch
+    negative = up, yaw towards the receiver); ``speed`` is the analytic speed
+    divided by ``PUSH_TICK_FACTOR`` (Source 2 applies the push as discrete tick
+    impulses) and clamped to ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.  The shaft
+    footprint must not be covered by the receiver and the axis-wise gap must
+    stay within ``PUSH_EXIT_GAP_MAX``.
     """
     from bhop_gen.geometry.reachability import PUSH_EXIT_GAP_MAX  # noqa: PLC0415 - validator owns the bound
 
@@ -303,9 +325,14 @@ def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec
             f"push shaft-to-receiver gap {gap:.1f} u exceeds PUSH_EXIT_GAP_MAX "
             f"{PUSH_EXIT_GAP_MAX:.0f} u"
         )
-    required = sqrt(2.0 * GRAVITY * height * PUSH_REACH_MARGIN)
-    speed = min(PUSH_SPEED_MAX, max(PUSH_SPEED_MIN, int(ceil(required - 1e-9))))
-    return PushTriggerSpec(direction=PUSHDIR_UP, speed=speed)
+    solution = push_solution_for(trajectory, ascent)
+    speed = min(
+        PUSH_SPEED_MAX,
+        max(PUSH_SPEED_MIN, emitted_push_speed(solution, PUSH_TICK_FACTOR)),
+    )
+    return PushTriggerSpec(
+        direction=(solution.pitch, solution.yaw, 0.0), speed=speed, solution=solution
+    )
 
 
 def _volume_tiers(trajectory: Trajectory) -> Tuple[Tier, ...]:
@@ -619,9 +646,10 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
             placed.append(chosen)
             tier_boxes_out.append(Box(center=chosen.center, size=chosen.size))
         if not tier_boxes_out:
-            raise ValueError(
-                f"no free teleport slab for tier {tier.index} below Z {upper_z:.1f}"
-            )
+            # Folded (Z-shaped) courses overlap tier footprints in XY; when a
+            # tier has no free slab its falls are caught by a lower tier's
+            # catcher or by the whole-map safety trigger instead of failing.
+            continue
 
         owned = set(tier.platforms)
         checkpoint_platform = next(
@@ -672,7 +700,8 @@ def base_slab(
     and walls) expanded by ``ROOM_SUPPORT_MARGIN``; without rooms this is
     exactly the bounds-expanded rectangle centred on the bounds.  The top sits
     ``BASE_SLAB_SLAB_CLEARANCE`` below the lowest per-tier ``trigger_teleport``
-    slab bottom and the slab is ``BASE_SLAB_THICKNESS`` thick.
+    slab bottom (Bug 1-2: no fall volume may reach the slab) and the slab is
+    ``BASE_SLAB_THICKNESS`` thick.
     """
     if not trajectory.platforms:
         return None
@@ -684,7 +713,10 @@ def base_slab(
         )
     else:
         lowest_slab_bottom = trajectory.bounds.min[2]
-    top = lowest_slab_bottom - BASE_SLAB_SLAB_CLEARANCE
+    # The slab must sit under every solid (not just the lowest catcher): when the
+    # tier owning the lowest platforms got no free catcher its top is far above
+    # them, so clamp the top below the trajectory bounds as well.
+    top = min(lowest_slab_bottom, trajectory.bounds.min[2]) - BASE_SLAB_SLAB_CLEARANCE
     footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
     for room in _map_rooms(trajectory):
         footprint = footprint.union(room_outer_aabb(room).expanded(ROOM_SUPPORT_MARGIN))
@@ -733,6 +765,83 @@ def column_at(
     return Box(center=(cx, cy, (top + bottom) / 2.0), size=(size, size, height))
 
 
+def _column_blocks_route(column: Aabb, trajectory: Trajectory) -> bool:
+    """True when a support column obstructs a hop corridor or a push exit.
+
+    Reuses the validator's own corridor sweep (:mod:`bhop_gen.geometry.reachability`)
+    so a column is rejected exactly when the validator would flag the hop running
+    through it (``corridor_blocked`` / ``push_corridor_blocked`` / the secret
+    ``secret_corridor_blocked``) or when it stands inside a push exit prism
+    (``push_exit_blocked``).  Columns are decorative solids, so one that would
+    block a route is simply not emitted.
+    """
+    from bhop_gen.geometry import reachability as _reach  # noqa: PLC0415 - lazy
+    from bhop_gen.geometry.ballistics import push_arc_hit  # noqa: PLC0415 - lazy
+
+    entry = ("column", column)
+    platforms = trajectory.platforms
+    for ascent in trajectory.ascents:
+        if ascent.kind != "push" or ascent.shaft_aabb is None:
+            continue
+        if not (0 <= ascent.receiving_segment < len(trajectory.segments)):
+            continue
+        segment = trajectory.segments[ascent.receiving_segment]
+        if not (0 <= segment.end < len(platforms)):
+            continue
+        receiver = platforms[segment.end]
+        shaft = ascent.shaft_aabb
+        low_z = shaft.max[2]
+        high_z = max(receiver.center[2] + PUSH_EXIT_CLEARANCE_Z, low_z)
+        prism = Aabb(
+            (shaft.min[0], shaft.min[1], low_z),
+            (shaft.max[0], shaft.max[1], high_z),
+        )
+        if overlap(column, prism):
+            return True
+        try:
+            solution = push_trigger_spec(trajectory, ascent).solution
+        except Exception:  # noqa: BLE001 - a malformed push is checked by the validator
+            solution = None
+        if solution is not None and push_arc_hit(solution, [entry]) is not None:
+            return True
+    for segment in trajectory.segments:
+        if segment.is_ramp or segment.is_ascent:
+            continue
+        if not (0 <= segment.start < len(platforms) and 0 <= segment.end < len(platforms)):
+            continue
+        departure = platforms[segment.start]
+        direction = unit_direction(departure.heading)
+        delta_z = departure.center[2] - platforms[segment.end].center[2]
+        takeoff = _reach._takeoff(departure, direction)
+        if _reach._corridor_hit(takeoff, direction, segment.gap, delta_z, (), (entry,)) is not None:
+            return True
+    for secret in trajectory.secrets:
+        source_index = secret.segment_index
+        if not (0 <= source_index < len(platforms)):
+            continue
+        source = platforms[source_index]
+        direction = unit_direction(source.heading)
+        perpendicular = (-direction[1], direction[0])
+        offset = (
+            secret.box.center[0] - source.center[0],
+            secret.box.center[1] - source.center[1],
+        )
+        along = offset[0] * perpendicular[0] + offset[1] * perpendicular[1]
+        lateral = (
+            perpendicular if along >= 0.0 else (-perpendicular[0], -perpendicular[1])
+        )
+        gap = (
+            abs(along)
+            - _reach._support(source.size, lateral)
+            - _reach._support(secret.box.size, lateral)
+        )
+        delta_z = source.center[2] - secret.box.max[2]
+        takeoff = _reach._takeoff(source, lateral)
+        if _reach._corridor_hit(takeoff, lateral, gap, delta_z, (), (entry,)) is not None:
+            return True
+    return False
+
+
 def support_columns(
     trajectory: Trajectory, base_top: float
 ) -> Tuple[Tuple[int, Box], ...]:
@@ -760,7 +869,9 @@ def support_columns(
             box for other_index, box in enumerate(platforms) if other_index != index
         ]
         column = column_at(platforms[index], base_top, obstacles)
-        if column is not None:
+        if column is not None and not _column_blocks_route(
+            Aabb.from_box(column), trajectory
+        ):
             columns.append((index, column))
     return tuple(columns)
 
@@ -777,6 +888,71 @@ def architecture_boxes(trajectory: Trajectory) -> Tuple[Box, ...]:
         return ()
     base_top = base.center[2] + base.size[2] / 2.0
     return (base,) + tuple(column for _, column in support_columns(trajectory, base_top))
+
+
+#: Gap between the safety trigger top and the lowest per-tier catcher slab.
+SAFETY_TRIGGER_GAP: float = 32.0
+#: Minimum thickness of the whole-map safety trigger.
+SAFETY_TRIGGER_MIN_THICKNESS: float = 16.0
+
+
+@dataclass(frozen=True)
+class SafetyTrigger:
+    """Whole-map ``trigger_teleport`` under every fall (Bug 1-2).
+
+    One brush spans the playable bounds (expanded by ``BASE_SLAB_MARGIN``) from
+    the slab top up to
+    ``SAFETY_TRIGGER_GAP`` below the lowest per-tier catcher slab, so any fall
+    that misses a tier catcher is still teleported to ``targetname`` (the tier
+    0 destination) instead of landing on the base slab.
+    """
+
+    box: Box
+    targetname: str
+    checkpoint_platform: int
+
+
+def safety_trigger(
+    trajectory: Trajectory,
+    volumes: Tuple[TeleportVolume, ...] | None = None,
+) -> SafetyTrigger | None:
+    """Safety ``trigger_teleport`` under the whole map, or ``None`` when impossible."""
+    if not trajectory.platforms:
+        return None
+    if volumes is None:
+        volumes = teleport_volumes(trajectory)
+    if not volumes:
+        return None
+    base = base_slab(trajectory, volumes)
+    if base is None:
+        return None
+    base_top = base.center[2] + base.size[2] / 2.0
+    # The safety net must sit below every platform top: when the lowest tier got
+    # no free catcher the lowest catcher slab can be *above* the deepest
+    # platforms, so falls from them would start below a catcher top set from the
+    # slabs alone.  Taking the lower of the two keeps every fall caught.
+    lowest_platform_top = min(platform.center[2] for platform in trajectory.platforms)
+    top = (
+        min(
+            min(volume.box.center[2] - volume.box.size[2] / 2.0 for volume in volumes),
+            lowest_platform_top,
+        )
+        - SAFETY_TRIGGER_GAP
+    )
+    if top - base_top < SAFETY_TRIGGER_MIN_THICKNESS:
+        return None
+    first = min(volumes, key=lambda volume: volume.tier_index)
+    # Footprint: playable bounds only (rooms stand ROOM_CLEARANCE beyond, so
+    # their support posts never pierce the safety trigger).
+    footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
+    return SafetyTrigger(
+        box=Box(
+            center=(footprint.center[0], footprint.center[1], (base_top + top) / 2.0),
+            size=(footprint.size[0], footprint.size[1], top - base_top),
+        ),
+        targetname=first.targetname,
+        checkpoint_platform=first.checkpoint_platform,
+    )
 
 
 @dataclass(frozen=True)
@@ -879,15 +1055,21 @@ class FinishZone:
     room: Room
 
 
+def _room_row_step(trajectory: Trajectory) -> float:
+    """``+1`` when the room row grows towards +Y, ``-1`` towards -Y."""
+    return 1.0 if _room_row_origin(trajectory)[1] >= trajectory.bounds.center[1] else -1.0
+
+
 def _room_row_origin(trajectory: Trajectory) -> Tuple[float, float, float]:
     """``(first room centre X, centre Y, floor Z)`` for the finish/secret room row.
 
-    Rooms are laid out in a row along X on whichever side of the playable
-    bounds (+X or -X) has more headroom inside ``+-WORLD_SAFE_LIMIT``, starting
-    ``ROOM_CLEARANCE`` beyond the bounds so they never drag the sun/sky or touch
-    the map; the floor sits at the top of the playable bounds. Y is centred on
-    the bounds and clamped into the safe perimeter. Raises ``ValueError`` when
-    the room row cannot fit inside the safe world on either side.
+    Bug 3: the rooms no longer sit behind the start on -X.  They are laid out
+    in a row along Y on whichever side of the playable bounds (+Y or -Y) has
+    more headroom inside ``+-WORLD_SAFE_LIMIT``, starting ``ROOM_CLEARANCE``
+    beyond the bounds so they never drag the sun/sky or touch the map; the
+    floor sits at the top of the playable bounds.  X is centred on the bounds
+    and clamped into the safe perimeter.  Raises ``ValueError`` when the room
+    row cannot fit inside the safe world on either side.
     """
     bounds = trajectory.bounds
     room_count = 0
@@ -896,39 +1078,35 @@ def _room_row_origin(trajectory: Trajectory) -> Tuple[float, float, float]:
         room_count += 1
     room_count += len(trajectory.secrets)
     room_count = max(1, room_count)
-    stride = ROOM_SIZE[0] + ROOM_GAP
-    row_span = ROOM_SIZE[0] + (room_count - 1) * stride
-    half_y = ROOM_SIZE[1] / 2.0
-    if half_y > WORLD_SAFE_LIMIT:
+    stride = ROOM_SIZE[1] + ROOM_GAP
+    row_span = ROOM_SIZE[1] + (room_count - 1) * stride
+    half_x = ROOM_SIZE[0] / 2.0
+    if half_x > WORLD_SAFE_LIMIT:
         raise ValueError(
-            f"room depth {ROOM_SIZE[1]:.0f} u does not fit inside +-{WORLD_SAFE_LIMIT:.0f} u Y"
+            f"room width {ROOM_SIZE[0]:.0f} u does not fit inside +-{WORLD_SAFE_LIMIT:.0f} u X"
         )
-    center_y = min(
-        max(bounds.center[1], -WORLD_SAFE_LIMIT + half_y),
-        WORLD_SAFE_LIMIT - half_y,
+    center_x = min(
+        max(bounds.center[0], -WORLD_SAFE_LIMIT + half_x),
+        WORLD_SAFE_LIMIT - half_x,
     )
-    plus_headroom = WORLD_SAFE_LIMIT - (
-        bounds.max[0] + ROOM_CLEARANCE + row_span
-    )
-    minus_headroom = (
-        bounds.min[0] - ROOM_CLEARANCE - row_span
-    ) + WORLD_SAFE_LIMIT
+    plus_headroom = WORLD_SAFE_LIMIT - (bounds.max[1] + ROOM_CLEARANCE + row_span)
+    minus_headroom = (bounds.min[1] - ROOM_CLEARANCE - row_span) + WORLD_SAFE_LIMIT
     if plus_headroom < 0.0 and minus_headroom < 0.0:
         raise ValueError(
             f"{room_count} finish/secret room(s) need {row_span:.0f} u beyond the "
-            f"trajectory X bounds ({bounds.min[0]:.0f}..{bounds.max[0]:.0f}) but the "
+            f"trajectory Y bounds ({bounds.min[1]:.0f}..{bounds.max[1]:.0f}) but the "
             f"world safe perimeter is +-{WORLD_SAFE_LIMIT:.0f} u"
         )
     if plus_headroom >= minus_headroom:
-        origin_x = bounds.max[0] + ROOM_CLEARANCE + ROOM_SIZE[0] / 2.0
+        origin_y = bounds.max[1] + ROOM_CLEARANCE + ROOM_SIZE[1] / 2.0
     else:
-        origin_x = (
-            bounds.min[0]
+        origin_y = (
+            bounds.min[1]
             - ROOM_CLEARANCE
-            - ROOM_SIZE[0] / 2.0
+            - ROOM_SIZE[1] / 2.0
             - (room_count - 1) * stride
         )
-    return (origin_x, center_y, bounds.max[2])
+    return (center_x, origin_y, bounds.max[2])
 
 
 def finish_zone(trajectory: Trajectory) -> FinishZone | None:
@@ -936,7 +1114,7 @@ def finish_zone(trajectory: Trajectory) -> FinishZone | None:
 
     The ``trigger_teleport`` volume is centred on the finish platform top and
     sized so it stays inside the platform footprint; the destination room sits
-    ``ROOM_CLEARANCE`` beyond the playable bounds on the X side with more safe
+    ``ROOM_CLEARANCE`` beyond the playable bounds on the Y side with more safe
     headroom, its floor level with the top of the playable bounds.  The room
     back-teleport targets the start platform, so a finished run can be restarted.
     """
@@ -995,10 +1173,11 @@ def secret_zones(trajectory: Trajectory) -> Tuple[SecretZone, ...]:
     origin_x, origin_y, floor_z = _room_row_origin(trajectory)
     # The finish room, when present, takes the first slot so rooms never overlap.
     slot = 1 if trajectory.finish_platform is not None else 0
+    step = _room_row_step(trajectory)
     triggers = _platform_trigger_boxes(trajectory)
     zones: list[SecretZone] = []
     for index, secret in enumerate(trajectory.secrets):
-        center_x = origin_x + (slot + index) * (ROOM_SIZE[0] + ROOM_GAP)
+        center_y = origin_y + step * (slot + index) * (ROOM_SIZE[1] + ROOM_GAP)
         checkpoint = trajectory.platforms[secret.checkpoint_platform]
         back_destination = _nudge_destination(
             (checkpoint.center[0], checkpoint.center[1]),
@@ -1007,7 +1186,7 @@ def secret_zones(trajectory: Trajectory) -> Tuple[SecretZone, ...]:
             triggers,
         )
         room = _room(
-            (center_x, origin_y),
+            (origin_x, center_y),
             floor_z,
             f"bh_tp_secret_back_{index}",
             0.0,
@@ -1230,6 +1409,9 @@ def trajectory_map(
         )
         for box in volume.boxes:
             document.trigger_teleport(box, volume.targetname)
+    safety = safety_trigger(trajectory, volumes)
+    if safety is not None:
+        document.trigger_teleport(safety.box, safety.targetname)
 
     for ascent in trajectory.ascents:
         if ascent.kind == "push" and ascent.shaft_aabb is not None:

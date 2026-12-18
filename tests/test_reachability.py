@@ -18,6 +18,7 @@ import pytest
 
 import bhop_gen.cli as cli
 from bhop_gen.geometry.aabb import Aabb
+from bhop_gen.geometry.ballistics import PUSH_TICK_FACTOR, emitted_push_speed
 from bhop_gen.geometry.mesh import Box
 from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.reachability import (
@@ -27,7 +28,6 @@ from bhop_gen.geometry.reachability import (
     JUMP_VZ,
     PUSH_EXIT_CLEARANCE_Z,
     PUSH_EXIT_GAP_MAX,
-    PUSH_REACH_MARGIN,
     RAMP_LANDING_MARGIN,
     REACH_MARGIN,
     SV_GRAVITY,
@@ -43,6 +43,7 @@ from bhop_gen.geometry.reachability import (
     v_entry_for,
 )
 from bhop_gen.geometry.secrets import Secret
+from bhop_gen.layouts import PUSH_SPEED_MAX, push_trigger_spec
 from bhop_gen.geometry.trajectory import (
     DEFAULT_WAVE_LEN,
     Ascent,
@@ -103,6 +104,22 @@ def _codes(report: ReachabilityReport) -> dict[str, int]:
 
 def _flat_hop(index: int, gap: float, drop: float = 0.0) -> Segment:
     return Segment(index, index + 1, gap, drop, 0.0)
+
+
+def _install_catcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A covering whole-map fall trigger above the base slab.
+
+    The catcher rule walks every segment and needs a fall trigger above the base
+    slab under it; isolated fixtures pin one whole-map trigger so they stay
+    focused on the rule under test.
+    """
+    monkeypatch.setattr(
+        "bhop_gen.layouts.safety_trigger",
+        lambda *args, **kwargs: SimpleNamespace(
+            box=Box((0.0, 0.0, -140.0), (40000.0, 40000.0, 200.0))
+        ),
+    )
+
 
 
 # --- rule 0: the ballistics solver ------------------------------------------
@@ -296,8 +313,9 @@ def test_rule3_ramp_landing_margin() -> None:
 
 def _push_fixture(height: float) -> Trajectory:
     entry = _platform(0, (0.0, 0.0, 0.0))
-    # The receiver stands beside the shaft exit: 256 - 48 (half shaft) - 48 (gap).
-    receiver = _platform(1, (352.0, 0.0, height))
+    # A 256 u receiver beside the shaft exit: near edge 272 - 48 (half shaft)
+    # leaves the 224 u gap the directed push arc needs to clear it.
+    receiver = _platform(1, (400.0, 0.0, height), size=(256.0, 256.0, 64.0))
     shaft_height = height - receiver.size[2]
     shaft = Aabb.from_center_size(
         (0.0, 0.0, shaft_height / 2.0), (96.0, 96.0, shaft_height)
@@ -307,22 +325,32 @@ def _push_fixture(height: float) -> Trajectory:
     return _trajectory([entry, receiver], [segment], tiers=(tier,))
 
 
-def test_rule3_push_reach_margin() -> None:
-    # The emitted speed ``ceil(sqrt(2 g h * 1.15))`` clears the 15% margin:
-    # 971^2 / 1600 = 589.3 u >= 512 * 1.15 = 588.8 u.
-    assert check_trajectory(_push_fixture(512.0), preset="medium").ok
+def test_rule3_push_reach_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate_layouts(monkeypatch)
+    _install_catcher(monkeypatch)
 
-    # A rise past ``PUSH_SPEED_MAX`` caps the speed, so the reach falls short.
-    report = check_trajectory(_push_fixture(3000.0), preset="medium")
-    assert _codes(report) == {"push_underpowered": 1}
-    violation = report.violations[0]
-    assert violation.severity == "warning"
-    assert violation.data["speed"] == 2048
-    assert violation.data["reach"] == pytest.approx(2048.0 ** 2 / (2.0 * SV_GRAVITY))
-    assert violation.data["required"] == pytest.approx(3000.0 * PUSH_REACH_MARGIN)
-    assert not report.blocks_compile
+    # The validator checks the analytic directed arc (tick factor 1.0) of a clean
+    # 512 u rise; the emitted entity speed is that analytic speed scaled *down* by
+    # the tick factor (round(speed * 0.88)).
+    trajectory = _push_fixture(512.0)
+    assert check_trajectory(trajectory, preset="medium").ok
 
-    # A 200 u rise is inside the 15% margin: 650^2 / 1600 = 264 u >= 230 u.
+    ascent = trajectory.ascents[0]
+    spec = push_trigger_spec(trajectory, ascent)
+    analytic = spec.solution.speed
+    assert spec.speed == emitted_push_speed(spec.solution)
+    assert spec.speed == int(analytic * PUSH_TICK_FACTOR + 0.5)
+    assert spec.speed <= analytic * PUSH_TICK_FACTOR + 0.5
+    # The arc lands on the receiver centre, so the full edge margin is kept.
+    assert spec.solution.landing_xy == pytest.approx((400.0, 0.0))
+
+    # A rise past PUSH_SPEED_MAX caps the emitted speed below the analytic need.
+    tall = _push_fixture(4096.0)
+    tall_spec = push_trigger_spec(tall, tall.ascents[0])
+    assert tall_spec.speed == PUSH_SPEED_MAX
+    assert emitted_push_speed(tall_spec.solution) > PUSH_SPEED_MAX
+
+    # A 200 u rise stays inside the arc envelope.
     assert check_trajectory(_push_fixture(200.0), preset="medium").ok
 
 
@@ -350,6 +378,7 @@ def test_rule4_reports_a_teleport_to_a_missing_destination(
     monkeypatch.setattr(
         "bhop_gen.layouts.teleport_volumes", lambda trajectory: (_Volume(),)
     )
+    _install_catcher(monkeypatch)
     report = check_trajectory(
         _trajectory(
             [_platform(0, (0.0, 0.0, 0.0)), _platform(1, (600.0, 0.0, 0.0))],
@@ -553,9 +582,13 @@ def test_cli_writes_maps_that_only_have_margin_warnings(
 
 
 def _offset_push_fixture(offset_x: float, height: float = 512.0) -> Trajectory:
-    """Push ascent whose receiver is shifted ``offset_x`` away from the shaft."""
+    """Push ascent whose 256 u receiver is shifted ``offset_x`` from the shaft.
+
+    The shaft-to-receiver gap is ``offset_x - 176`` (near edge ``offset_x - 128``
+    minus the 48 u half shaft).
+    """
     entry = _platform(0, (0.0, 0.0, 0.0))
-    receiver = _platform(1, (offset_x, 0.0, height))
+    receiver = _platform(1, (offset_x, 0.0, height), size=(256.0, 256.0, 64.0))
     shaft_height = height - receiver.size[2]
     shaft = Aabb.from_center_size(
         (0.0, 0.0, shaft_height / 2.0), (96.0, 96.0, shaft_height)
@@ -569,21 +602,25 @@ def _isolate_layouts(monkeypatch: pytest.MonkeyPatch) -> None:
     """Silence the default generated layouts unless a test supplies its own."""
     monkeypatch.setattr("bhop_gen.layouts.teleport_volumes", lambda trajectory: ())
     monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    monkeypatch.setattr("bhop_gen.layouts.architecture_boxes", lambda trajectory: ())
 
 
 def test_rule4_push_exit_clearance_and_gap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert PUSH_EXIT_GAP_MAX == 64.0
+    assert PUSH_EXIT_GAP_MAX == 256.0
     assert PUSH_EXIT_CLEARANCE_Z == 96.0
     _isolate_layouts(monkeypatch)
+    _install_catcher(monkeypatch)
 
-    # The receiver directly over the shaft blocks the exit prism and covers it.
+    # The receiver directly over the shaft blocks the exit prism, covers it and
+    # the vertical arc clips it too.
     covered = check_trajectory(_offset_push_fixture(0.0), preset="medium")
     codes = _codes(covered)
     assert codes == {
         "push_exit_blocked": 1,
         "push_receiver_covers_shaft": 1,
+        "push_corridor_blocked": 1,
     }
     blocked = next(v for v in covered.violations if v.code == "push_exit_blocked")
     assert blocked.severity == "error"
@@ -594,17 +631,17 @@ def test_rule4_push_exit_clearance_and_gap(
     assert covers.severity == "error"
     assert covers.data["gap"] == pytest.approx(0.0)
 
-    # Shifting the receiver 32 u past the shaft (gap 32) clears the exit prism
-    # and stays inside the 64 u drift reach.
-    clean = check_trajectory(_offset_push_fixture(336.0), preset="medium")
+    # A 224 u gap (inside the 192..256 u exit window) clears the exit prism and
+    # the directed arc.
+    clean = check_trajectory(_offset_push_fixture(400.0), preset="medium")
     assert clean.ok, clean.lines()
 
-    # Gap 96 u exceeds the 64 u drift reach.
-    far = check_trajectory(_offset_push_fixture(400.0), preset="medium")
+    # Gap 324 u exceeds the 256 u window.
+    far = check_trajectory(_offset_push_fixture(500.0), preset="medium")
     assert _codes(far) == {"push_exit_gap": 1}
     gap_violation = far.violations[0]
     assert gap_violation.severity == "error"
-    assert gap_violation.data["gap"] == pytest.approx(96.0)
+    assert gap_violation.data["gap"] == pytest.approx(324.0)
     assert gap_violation.data["max"] == PUSH_EXIT_GAP_MAX
 
 
@@ -612,11 +649,12 @@ def test_rule4_push_exit_blocked_by_architecture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _isolate_layouts(monkeypatch)
+    _install_catcher(monkeypatch)
     monkeypatch.setattr(
         "bhop_gen.layouts.architecture_boxes",
         lambda trajectory: (Box((0.0, 0.0, 500.0), (64.0, 64.0, 64.0)),),
     )
-    report = check_trajectory(_offset_push_fixture(336.0), preset="medium")
+    report = check_trajectory(_offset_push_fixture(400.0), preset="medium")
     assert _codes(report) == {"push_exit_blocked": 1}
     violation = report.violations[0]
     assert violation.severity == "error"
@@ -655,6 +693,7 @@ def test_rule4_teleport_slab_clearance_and_boxes_attr(
 ) -> None:
     assert TELEPORT_TOP_CLEARANCE_MIN == 160.0
     monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    _install_catcher(monkeypatch)
     trajectory = _two_platform_trajectory()
 
     high = _tier_volume(
@@ -769,6 +808,7 @@ def test_rule4_destination_height_and_floor_bounds(
 ) -> None:
     assert (DESTINATION_HEIGHT_MIN, DESTINATION_HEIGHT_MAX) == (16.0, 32.0)
     monkeypatch.setattr("bhop_gen.layouts.secret_zones", lambda trajectory: ())
+    _install_catcher(monkeypatch)
     trajectory = _two_platform_trajectory()
 
     def run(destination: tuple[float, float, float]) -> ReachabilityReport:
@@ -840,6 +880,7 @@ def test_rule4_room_destinations_and_back_destinations(
 ) -> None:
     trajectory = _two_platform_trajectory()
     monkeypatch.setattr("bhop_gen.layouts.teleport_volumes", lambda t: ())
+    _install_catcher(monkeypatch)
 
     # Finish room: bad destination height and back destination off platform 0.
     interior = Aabb.from_center_size((5000.0, 0.0, 128.0), (448.0, 448.0, 256.0))
@@ -905,11 +946,12 @@ def test_rule4_room_destinations_and_back_destinations(
     assert report.violations[0].data["kind"] == "secret_room"
 
 
-def test_rule4_room_outside_safe_perimeter_is_a_warning(
+def test_rule4_room_outside_safe_perimeter_is_an_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert WORLD_SAFE_LIMIT == 24576.0
+    assert WORLD_SAFE_LIMIT == 16000.0
     _isolate_layouts(monkeypatch)
+    _install_catcher(monkeypatch)
 
     # Room support beyond the safe world perimeter.
     monkeypatch.setattr(
@@ -921,8 +963,8 @@ def test_rule4_room_outside_safe_perimeter_is_a_warning(
     report = check_trajectory(_two_platform_trajectory(), preset="medium")
     assert _codes(report) == {"room_outside_safe_perimeter": 1}
     violation = report.violations[0]
-    assert violation.severity == "warning"
-    assert not report.blocks_compile
+    assert violation.severity == "error"
+    assert report.blocks_compile
     assert violation.data["item"] == "room support 0"
 
     # Room boxes beyond the safe world perimeter via a finish room.
@@ -946,5 +988,5 @@ def test_rule4_room_outside_safe_perimeter_is_a_warning(
     monkeypatch.setattr("bhop_gen.layouts.finish_zone", lambda t: finish)
     report = check_trajectory(_two_platform_trajectory(), preset="medium")
     assert _codes(report) == {"room_outside_safe_perimeter": 5}
-    assert all(v.severity == "warning" for v in report.violations)
-    assert not report.blocks_compile
+    assert all(v.severity == "error" for v in report.violations)
+    assert report.blocks_compile

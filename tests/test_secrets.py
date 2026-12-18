@@ -24,8 +24,10 @@ from bhop_gen.kv3 import Element, parse, validate, write
 from bhop_gen.layouts import (
     FINISH_TRIGGER_SIZE,
     ROOM_CLEARANCE,
+    _column_blocks_route,
     architecture_boxes,
     base_slab,
+    column_at,
     finish_zone,
     linear_map,
     room_boxes,
@@ -86,6 +88,23 @@ def _solids(trajectory) -> list[Aabb]:
     return solids
 
 
+def _support_column_obstacles(trajectory, index: int) -> list[Aabb]:
+    """Obstacles ``support_columns`` excludes ``index`` against (mirror of layouts)."""
+    obstacles = [ramp.aabb for _, ramp in trajectory.ramps]
+    obstacles.extend(
+        ascent.shaft_aabb
+        for ascent in trajectory.ascents
+        if ascent.shaft_aabb is not None
+    )
+    obstacles.extend(secret.box for secret in trajectory.secrets)
+    obstacles.extend(
+        platform.aabb
+        for other, platform in enumerate(trajectory.platforms)
+        if other != index
+    )
+    return obstacles
+
+
 def _lateral_offset(secret, source) -> float:
     """Perpendicular distance from the source heading line to the secret's nearest edge."""
     direction = unit_direction(source.heading)
@@ -128,8 +147,10 @@ def test_finish_platform_trigger_and_column(preset: Difficulty) -> None:
             assert not overlap(trigger, solid)
 
         # The finish platform is supported: a centred column reaches its
-        # underside, unless the final push ascent's shaft abuts it (the shaft
-        # then carries the platform, so column_at correctly yields nothing).
+        # underside.  support_columns() drops a decorative column whose shaft
+        # would block a hop / push arc / secret corridor, and the final push
+        # ascent's shaft may abut the platform instead (the shaft then carries
+        # it, so column_at correctly yields nothing).
         volumes = teleport_volumes(traj)
         base = base_slab(traj, volumes)
         assert base is not None
@@ -141,14 +162,26 @@ def test_finish_platform_trigger_and_column(preset: Difficulty) -> None:
                 finish_platform.aabb.min[2], abs=1e-9
             )
         else:
-            assert any(
+            abutting = any(
                 ascent.shaft_aabb is not None
                 and ascent.shaft_aabb.max[2]
                 == pytest.approx(finish_platform.aabb.min[2], abs=1e-6)
                 and ascent.shaft_aabb.min[0] < finish_platform.center[0] < ascent.shaft_aabb.max[0]
                 and ascent.shaft_aabb.min[1] < finish_platform.center[1] < ascent.shaft_aabb.max[1]
                 for ascent in traj.ascents
-            ), "finish platform must be supported by a column or an abutting shaft"
+            )
+            raw = column_at(
+                finish_platform.aabb,
+                base_top,
+                _support_column_obstacles(traj, traj.finish_platform),
+            )
+            skipped_for_route = raw is not None and _column_blocks_route(
+                Aabb.from_box(raw), traj
+            )
+            assert abutting or skipped_for_route, (
+                "finish platform support: a column, an abutting shaft, or a "
+                "column dropped because it would block a route"
+            )
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -170,13 +203,14 @@ def test_finish_entities_are_single_and_wired(preset: Difficulty) -> None:
         assert len(finish_triggers) == 1
         assert len(finish_destinations) == 1
         # The destination lives in the finish room, far outside the playable
-        # bounds on the X side with more safe-world headroom.
+        # bounds on the Y side (the finish/secret room row runs along Y, centred
+        # on the bounds in X) where the safe world has more headroom.
         origin = finish_destinations[0].get("origin")
         assert isinstance(origin, str)
-        x = float(origin.split()[0])
+        y = float(origin.split()[1])
         assert (
-            x >= traj.bounds.max[0] + ROOM_CLEARANCE - 1e-6
-            or x <= traj.bounds.min[0] - ROOM_CLEARANCE + 1e-6
+            y >= traj.bounds.max[1] + ROOM_CLEARANCE - 1e-6
+            or y <= traj.bounds.min[1] - ROOM_CLEARANCE + 1e-6
         )
         # The room back-teleport targets the start platform.
         back_triggers = [

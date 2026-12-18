@@ -166,7 +166,7 @@ def test_day_output_matches_pre_stage_3_4_anchor() -> None:
     """Masked day dumps are byte-identical to the output before Stage 3.4."""
     anchors = [
         ("linear_default", build_document(5, 0, 0), "35e0980cda53d43cfae29b815d64fa61010cf63bb5d6baa3a2a24b260c697dce"),
-        ("traj_default", build_document(12, 1, 4), "6ea37c93738daec36c33cac1ae374a51d918644bac339047e34043358a8ddd5e"),
+        ("traj_default", build_document(12, 1, 4), "c506f9551a5eb503f4ff5b8df43c81f9f27191e18f991b57ed2404f4dc5326f5"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),
