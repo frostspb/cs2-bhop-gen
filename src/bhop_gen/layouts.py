@@ -10,7 +10,7 @@ from bhop_gen.geometry.aabb import Aabb, overlap
 from bhop_gen.geometry.ballistics import (
     PUSH_APEX_EXTRA,
     PUSH_REACH_MARGIN,
-    PUSH_TICK_FACTOR,
+    PUSH_ENGINE_SCALE,
     PushSolution,
     emitted_push_speed,
     push_solution,
@@ -122,6 +122,11 @@ ALT_PLATFORM_OFFSET: int = 2
 #: ``trigger_push`` shaft, footprint = shaft XY expanded by 32 u on each side.
 PUSH_PAD_THICKNESS: float = 8.0
 PUSH_PAD_MARGIN: float = 32.0
+
+#: ``trigger_push`` volume (calibrated in CS2): a thin zone sitting on the push
+#: pad under the shaft footprint instead of the whole analytic shaft.  The shaft
+#: AABB itself stays untouched: the validator checks the analytic arc with it.
+PUSH_TRIGGER_HEIGHT: float = 24.0
 
 
 def _coerce_theme(theme: ThemePreset | str | None) -> ThemePreset:
@@ -284,7 +289,7 @@ def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec
     arc is solved to land on the receiver centre with ``PUSH_APEX_EXTRA`` of
     apex clearance above it.  ``direction`` is the Source 2 ``pushdir`` (pitch
     negative = up, yaw towards the receiver); ``speed`` is the analytic speed
-    divided by ``PUSH_TICK_FACTOR`` (Source 2 applies the push as discrete tick
+    scaled by ``PUSH_ENGINE_SCALE`` (Source 2 applies the push as discrete tick
     impulses) and clamped to ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.  The shaft
     footprint must not be covered by the receiver and the axis-wise gap must
     stay within ``PUSH_EXIT_GAP_MAX``.
@@ -328,7 +333,7 @@ def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec
     solution = push_solution_for(trajectory, ascent)
     speed = min(
         PUSH_SPEED_MAX,
-        max(PUSH_SPEED_MIN, emitted_push_speed(solution, PUSH_TICK_FACTOR)),
+        max(PUSH_SPEED_MIN, emitted_push_speed(solution, PUSH_ENGINE_SCALE)),
     )
     return PushTriggerSpec(
         direction=(solution.pitch, solution.yaw, 0.0), speed=speed, solution=solution
@@ -1323,6 +1328,20 @@ def spawn_points(trajectory: Trajectory) -> Tuple[Tuple[float, float, float], ..
     )
 
 
+def push_trigger_box(trajectory: Trajectory, ascent: Ascent) -> Box:
+    """Thin ``trigger_push`` zone on the pad under a ``push`` ascent's shaft."""
+    if ascent.kind != "push" or ascent.shaft_aabb is None:
+        raise ValueError("push_trigger_box requires a push ascent with a shaft_aabb")
+    shaft = ascent.shaft_aabb
+    segment = trajectory.segments[ascent.receiving_segment]
+    entry = trajectory.platforms[segment.start]
+    bottom = entry.center[2] + PUSH_PAD_THICKNESS
+    return Box(
+        center=(shaft.center[0], shaft.center[1], bottom + PUSH_TRIGGER_HEIGHT / 2.0),
+        size=(shaft.size[0], shaft.size[1], PUSH_TRIGGER_HEIGHT),
+    )
+
+
 def push_pad_boxes(trajectory: Trajectory) -> Tuple[Box, ...]:
     """Thematic push pads: one plate per ``push`` ascent, in ascent order.
 
@@ -1416,7 +1435,9 @@ def trajectory_map(
     for ascent in trajectory.ascents:
         if ascent.kind == "push" and ascent.shaft_aabb is not None:
             spec = push_trigger_spec(trajectory, ascent)
-            document.trigger_push(ascent.shaft_aabb, spec.direction, spec.speed)
+            document.trigger_push(
+                push_trigger_box(trajectory, ascent), spec.direction, spec.speed
+            )
 
     finish = finish_zone(trajectory)
     if finish is not None:

@@ -15,7 +15,7 @@ from importlib.resources import files
 from typing import Any, Mapping
 
 THEMES_RESOURCE = "data/themes.json"
-DEFAULT_THEME = "greybox_dev"
+DEFAULT_THEME = "hazard_industrial"
 RANDOM_THEME = "random"
 SLOT_NAMES = ("base", "base_alt", "ramp", "checkpoint", "finish", "push", "room")
 MATERIAL_PATTERN = re.compile(r"^materials/[^\s\\]+\.vmat$")

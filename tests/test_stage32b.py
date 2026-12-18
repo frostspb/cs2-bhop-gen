@@ -9,7 +9,7 @@ import pytest
 
 from bhop_gen.cli import build_document, main
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
-from bhop_gen.geometry.ballistics import PUSH_TICK_FACTOR
+from bhop_gen.geometry.ballistics import PUSH_ENGINE_SCALE
 from bhop_gen.geometry.mesh import Box, mesh_world_aabb
 from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z, PUSH_EXIT_GAP_MAX
 from bhop_gen.geometry.trajectory import (
@@ -32,6 +32,8 @@ from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, format_vec3
 from bhop_gen.layouts import (
     push_pad_boxes,
+    PUSH_PAD_THICKNESS,
+    PUSH_TRIGGER_HEIGHT,
     DESTINATION_HEIGHT,
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
@@ -146,7 +148,7 @@ def test_push_speed_formula_and_geometry() -> None:
         assert height == pytest.approx(params.ascent_height)
         # The entity speed is the analytic arc speed scaled by the tick factor
         # (the old analytic ceil(sqrt(2*g*h*1.15)) formula is gone).
-        assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+        assert spec.speed == round(spec.solution.speed * PUSH_ENGINE_SCALE)
         # The arc is directed at the receiver (not straight up) and lands on its
         # centre top.
         assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
@@ -251,7 +253,7 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                         assert not overlap(prism, ramp.aabb)
                     spec = push_trigger_spec(traj, ascent)
                     assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
-                    assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+                    assert spec.speed == round(spec.solution.speed * PUSH_ENGINE_SCALE)
                     assert spec.solution.point_at(
                         spec.solution.flight_time
                     )[2] == pytest.approx(receiver.center[2], abs=1e-6)
@@ -275,7 +277,7 @@ def test_push_speed_formula_other_heights(
             receiver = traj.platforms[segment.end]
             assert receiver.center[2] - entry.center[2] == pytest.approx(height)
             spec = push_trigger_spec(traj, ascent)
-            assert spec.speed == round(spec.solution.speed * PUSH_TICK_FACTOR)
+            assert spec.speed == round(spec.solution.speed * PUSH_ENGINE_SCALE)
             assert spec.direction == (spec.solution.pitch, spec.solution.yaw, 0.0)
             assert spec.solution.landing_xy == pytest.approx(
                 (receiver.center[0], receiver.center[1]), abs=1e-6
@@ -291,8 +293,13 @@ def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> 
     for trigger, ascent in zip(push_triggers, push_traj.ascents):
         assert ascent.shaft_aabb is not None
         box = _aabb(trigger)
-        assert box.min == pytest.approx(ascent.shaft_aabb.min, abs=1e-9)
-        assert box.max == pytest.approx(ascent.shaft_aabb.max, abs=1e-9)
+        # Thin calibrated zone on the pad (XY = shaft footprint), not the shaft.
+        assert box.min[:2] == pytest.approx(ascent.shaft_aabb.min[:2], abs=1e-9)
+        assert box.max[:2] == pytest.approx(ascent.shaft_aabb.max[:2], abs=1e-9)
+        entry = push_traj.platforms[push_traj.segments[ascent.receiving_segment].start]
+        assert box.min[2] == pytest.approx(entry.center[2] + PUSH_PAD_THICKNESS, abs=1e-9)
+        assert box.size[2] == pytest.approx(PUSH_TRIGGER_HEIGHT, abs=1e-9)
+        assert box.max[2] <= ascent.shaft_aabb.max[2] + 1e-9
         spec = push_trigger_spec(push_traj, ascent)
         props = _properties(trigger)
         assert props.get("pushdir") == format_vec3(spec.direction)
@@ -457,8 +464,11 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     push_boxes = []
     for entity, shaft in zip(push_entities, push_shafts):
         box = _aabb(entity)
-        assert box.min == pytest.approx(shaft.min, abs=1e-9)
-        assert box.max == pytest.approx(shaft.max, abs=1e-9)
+        # Thin zone on the pad: XY = shaft footprint, Z = pad top .. +PUSH_TRIGGER_HEIGHT.
+        assert box.min[:2] == pytest.approx(shaft.min[:2], abs=1e-9)
+        assert box.max[:2] == pytest.approx(shaft.max[:2], abs=1e-9)
+        assert box.size[2] == pytest.approx(PUSH_TRIGGER_HEIGHT, abs=1e-9)
+        assert shaft.min[2] - 1e-9 <= box.min[2] and box.max[2] <= shaft.max[2] + 1e-9
         props = _properties(entity)
         assert props.get("triggeronstarttouch") == "0"
         assert props.get("spawnflags") == "4097"

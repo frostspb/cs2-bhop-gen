@@ -100,7 +100,7 @@ def test_packaged_themes_json_format() -> None:
         ).read_text(encoding="utf-8")
     )
     assert payload["version"] == 1
-    assert payload["default"] == DEFAULT_THEME == "greybox_dev"
+    assert payload["default"] == DEFAULT_THEME == "hazard_industrial"
     assert set(payload["themes"]) == EXPECTED_THEMES
     themes = load_themes()
     assert isinstance(themes, dict)

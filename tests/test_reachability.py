@@ -18,7 +18,7 @@ import pytest
 
 import bhop_gen.cli as cli
 from bhop_gen.geometry.aabb import Aabb
-from bhop_gen.geometry.ballistics import PUSH_TICK_FACTOR, emitted_push_speed
+from bhop_gen.geometry.ballistics import PUSH_ENGINE_SCALE, emitted_push_speed
 from bhop_gen.geometry.mesh import Box
 from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.reachability import (
@@ -329,9 +329,9 @@ def test_rule3_push_reach_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate_layouts(monkeypatch)
     _install_catcher(monkeypatch)
 
-    # The validator checks the analytic directed arc (tick factor 1.0) of a clean
+    # The validator checks the analytic directed arc (scale 1.0) of a clean
     # 512 u rise; the emitted entity speed is that analytic speed scaled *down* by
-    # the tick factor (round(speed * 0.88)).
+    # the engine calibration scale (round(speed * PUSH_ENGINE_SCALE)).
     trajectory = _push_fixture(512.0)
     assert check_trajectory(trajectory, preset="medium").ok
 
@@ -339,16 +339,19 @@ def test_rule3_push_reach_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = push_trigger_spec(trajectory, ascent)
     analytic = spec.solution.speed
     assert spec.speed == emitted_push_speed(spec.solution)
-    assert spec.speed == int(analytic * PUSH_TICK_FACTOR + 0.5)
-    assert spec.speed <= analytic * PUSH_TICK_FACTOR + 0.5
+    assert spec.speed == int(analytic * PUSH_ENGINE_SCALE + 0.5)
+    assert spec.speed <= analytic * PUSH_ENGINE_SCALE + 0.5
     # The arc lands on the receiver centre, so the full edge margin is kept.
     assert spec.solution.landing_xy == pytest.approx((400.0, 0.0))
 
-    # A rise past PUSH_SPEED_MAX caps the emitted speed below the analytic need.
+    # A rise past PUSH_SPEED_MAX caps the emitted speed below the analytic need
+    # (scale 1.0: the 0.45 calibration alone keeps a 4096 u rise under the cap).
     tall = _push_fixture(4096.0)
     tall_spec = push_trigger_spec(tall, tall.ascents[0])
-    assert tall_spec.speed == PUSH_SPEED_MAX
-    assert emitted_push_speed(tall_spec.solution) > PUSH_SPEED_MAX
+    assert emitted_push_speed(tall_spec.solution) < PUSH_SPEED_MAX
+    monkeypatch.setattr("bhop_gen.layouts.PUSH_ENGINE_SCALE", 1.0)
+    assert push_trigger_spec(tall, tall.ascents[0]).speed == PUSH_SPEED_MAX
+    assert tall_spec.solution.speed > PUSH_SPEED_MAX
 
     # A 200 u rise stays inside the arc envelope.
     assert check_trajectory(_push_fixture(200.0), preset="medium").ok

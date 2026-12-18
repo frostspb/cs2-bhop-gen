@@ -33,7 +33,7 @@ from bhop_gen.themes import (
 
 ADDON: str = "bhop_ai"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-DEFAULT_COUNT: int = 5
+DEFAULT_COUNT: int = 24
 DEFAULT_SEED: int = 0
 DEFAULT_RAMP_EVERY: int | None = None
 DEFAULT_PRESET: str = "medium"

@@ -7,7 +7,7 @@ import pytest
 from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.ballistics import (
     PUSH_APEX_EXTRA,
-    PUSH_TICK_FACTOR,
+    PUSH_ENGINE_SCALE,
     edge_gap_2d,
     emitted_push_speed,
     push_solution,
@@ -40,14 +40,14 @@ def test_push_solution_apex_extra_range() -> None:
     assert push_solution((0.0, 0.0, 0.0), 512.0, (144.0, 0.0), apex_extra=64.0).apex_extra == 64.0
 
 
-def test_emitted_push_speed_covers_tick_factor() -> None:
+def test_emitted_push_speed_applies_engine_scale() -> None:
     solution = push_solution((0.0, 0.0, 0.0), 512.0, (144.0, 0.0))
     emitted = emitted_push_speed(solution)
     assert isinstance(emitted, int)
-    # The entity speed is the analytic speed scaled *down* by the tick factor
-    # (the physics is no longer compensated: round(speed * 0.88)).
-    assert emitted == int(solution.speed * PUSH_TICK_FACTOR + 0.5)
-    # A tick factor of 1.0 gives the full analytic speed, never smaller.
+    # The entity speed is the analytic speed scaled down by the engine
+    # calibration factor: round(speed * PUSH_ENGINE_SCALE).
+    assert emitted == int(solution.speed * PUSH_ENGINE_SCALE + 0.5)
+    # A scale of 1.0 gives the full analytic speed, never smaller.
     assert emitted_push_speed(solution, 1.0) >= emitted
     assert emitted_push_speed(solution, 1.0) == int(solution.speed + 0.5)
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "default": "greybox_dev",
+  "default": "hazard_industrial",
   "themes": {
     "greybox_dev": {
       "label": "Greybox Dev",
