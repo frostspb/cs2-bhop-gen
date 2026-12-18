@@ -14,7 +14,6 @@ from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, template_text
 from bhop_gen.layouts import (
     DESTINATION_HEIGHT,
-    SPAWN_HEIGHT as LAYOUT_SPAWN_HEIGHT,
     TELEPORT_MARGIN,
     architecture_boxes,
     linear_map,
@@ -23,6 +22,7 @@ from bhop_gen.layouts import (
     trajectory_map,
     zone_boxes,
 )
+from bhop_gen.layouts import SPAWN_HEIGHT as LAYOUT_SPAWN_HEIGHT
 
 COUNT = 5
 SIZE = (512.0, 512.0, 64.0)

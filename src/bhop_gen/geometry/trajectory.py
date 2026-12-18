@@ -32,6 +32,8 @@ order.
 
 from __future__ import annotations
 
+import math
+import random
 from dataclasses import dataclass, replace
 from enum import Enum
 from functools import lru_cache
@@ -51,8 +53,6 @@ from .ballistics import (
     reach_limit,
     solve_push,
 )
-import math
-import random
 
 if TYPE_CHECKING:  # ramps imports this module, so the runtime import is local
     from .ramps import SurfRamp
@@ -1267,6 +1267,7 @@ def _generate_waves(
     checkpoints: Tuple[int, ...] = (0,),
 ) -> Trajectory:
     from .ramps import SurfRamp, landing_point  # ramps imports this module: keep this local
+
     # The validator owns the push-exit prism height; import it lazily
     # (reachability imports this module at load time).
     from .reachability import PUSH_EXIT_CLEARANCE_Z

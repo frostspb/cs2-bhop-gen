@@ -46,7 +46,6 @@ from bhop_gen.layouts import (
     zone_boxes,
 )
 
-
 # --- Fix 1: the first hop is a straight, short, non-climbing warm-up ---------
 
 
@@ -296,7 +295,6 @@ def test_room_supports_stand_between_floor_and_slab() -> None:
 
 
 def test_room_supports_never_intersect_any_trigger() -> None:
-    from bhop_gen.geometry.mesh import mesh_world_aabb
     from bhop_gen.kv3 import Element
 
     def entity_aabb(entity: Element) -> Aabb:

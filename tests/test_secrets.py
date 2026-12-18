@@ -17,7 +17,6 @@ from bhop_gen.geometry.trajectory import (
     Difficulty,
     TrajectoryParams,
     generate,
-    max_gap_for,
     unit_direction,
 )
 from bhop_gen.kv3 import Element, parse, validate, write
@@ -25,7 +24,6 @@ from bhop_gen.layouts import (
     FINISH_TRIGGER_SIZE,
     ROOM_CLEARANCE,
     _column_blocks_route,
-    architecture_boxes,
     base_slab,
     column_at,
     finish_zone,

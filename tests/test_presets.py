@@ -8,16 +8,16 @@ import pytest
 
 import bhop_gen.cli as cli
 from bhop_gen.geometry.aabb import min_clearance, overlap
-from bhop_gen.geometry.ramps import landing_point
 from bhop_gen.geometry.ballistics import V_ENTRY
+from bhop_gen.geometry.ramps import landing_point
 from bhop_gen.geometry.trajectory import (
     DECK_MAX,
     DECK_MIN,
-    RAMP_EDGE_CLEARANCE,
-    Difficulty,
     GAP_REFERENCE_DROP,
     GAP_SLOPE_MARGIN,
     PRESETS,
+    RAMP_EDGE_CLEARANCE,
+    Difficulty,
     TrajectoryParams,
     _deck_state_fits,
     generate,

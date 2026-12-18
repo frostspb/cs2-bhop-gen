@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import copy
 import json
-import re
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
 
 from bhop_gen.cli import build_document, main
-from bhop_gen.geometry.mesh import Box, mesh_world_aabb
+from bhop_gen.geometry.mesh import mesh_world_aabb
 from bhop_gen.geometry.trajectory import TrajectoryParams, generate
 from bhop_gen.kv3 import Element, validate
-from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import (
     ALT_PLATFORM_EVERY,
     ALT_PLATFORM_OFFSET,
@@ -37,7 +34,6 @@ from bhop_gen.themes import (
     resolve_theme,
     validate_themes,
 )
-
 from vpk_tree import cs2_root, read_vpk_tree
 
 EXPECTED_THEMES = {

@@ -1,17 +1,16 @@
 import pytest
+
 from bhop_gen.geometry.aabb import (
-    Aabb, 
-    overlap, 
-    overlap_mask, 
-    intersection, 
-    separation, 
-    clearance, 
-    overlaps_any, 
-    min_clearance, 
+    Aabb,
+    clearance,
+    intersection,
+    min_clearance,
     nearest_index,
-    EPS
+    overlap,
+    overlap_mask,
+    overlaps_any,
+    separation,
 )
-from bhop_gen.geometry.mesh import Vec3
 
 
 def test_from_center_size():

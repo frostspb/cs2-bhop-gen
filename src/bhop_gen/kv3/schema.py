@@ -17,7 +17,8 @@ from typing import Final
 
 from bhop_gen.geometry.mesh import Box, fmt_float, scale_box
 from bhop_gen.geometry.ramps import SurfRamp, wedge_mesh, wedge_prototype
-from bhop_gen.kv3 import Attr, Element, clone, dump as kv3_dump, parse, walk
+from bhop_gen.kv3 import Attr, Element, clone, parse, walk
+from bhop_gen.kv3 import dump as kv3_dump
 
 Vec3 = tuple[float, float, float]
 

@@ -1,17 +1,19 @@
 import pytest
+
+from bhop_gen.geometry.aabb import min_clearance, overlap
+from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.trajectory import (
     RAMP_EDGE_CLEARANCE,
     RAMP_LANDING_MARGIN,
-    TrajectoryParams, 
-    TrajectoryError, 
-    generate, 
+    TrajectoryError,
+    TrajectoryParams,
+    generate,
     max_gap_for,
-    ray_exit, 
+    ray_exit,
+    unit_direction,
     wrap_angle,
-    unit_direction
 )
-from bhop_gen.geometry.aabb import min_clearance, overlap
-from bhop_gen.geometry.ramps import SurfRamp, landing_point
+
 
 def test_same_params_equal_trajectory():
     """1 same params -> equal Trajectory for seeds 0, 1, 42, 2024 (dataclass equality)."""
@@ -197,7 +199,6 @@ def _half(P: TrajectoryParams) -> tuple[float, float]:
 
 def _assert_ramp_invariants(traj, P: TrajectoryParams) -> None:
     """Geometry, landing, non-overlap and bounds invariants of the ramp brief."""
-    half = _half(P)
     assert len(traj.ramps) == len({index for index, _ in traj.ramps})
     for segment_index, ramp in traj.ramps:
         segment = traj.segments[segment_index]

@@ -11,33 +11,32 @@ from bhop_gen.cli import build_document, main
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
 from bhop_gen.geometry.ballistics import PUSH_ENGINE_SCALE
 from bhop_gen.geometry.mesh import Box, mesh_world_aabb
-from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z, PUSH_EXIT_GAP_MAX
+from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z, PUSH_EXIT_GAP_MAX, TELEPORT_TOP_CLEARANCE_MIN
 from bhop_gen.geometry.trajectory import (
     ASCENT_SHAFT_MIN_SIZE,
     ASCENT_SHAFT_SIZE,
     CHECKPOINT_SIZE,
     DEFAULT_WAVE_LEN,
-    PUSH_GAP_STEP,
     PUSH_EXIT_GAP,
+    PUSH_GAP_STEP,
     PUSH_RECEIVER_SIZE,
     SPAWN_SPACING,
     Difficulty,
     TrajectoryParams,
     generate,
     spawn_footprint,
-    spawn_grid_offsets,
     unit_direction,
 )
 from bhop_gen.kv3 import Element, parse, validate, walk, write
 from bhop_gen.kv3.schema import MapDocument, format_vec3
 from bhop_gen.layouts import (
-    push_pad_boxes,
+    DESTINATION_HEIGHT,
     PUSH_PAD_THICKNESS,
     PUSH_TRIGGER_HEIGHT,
-    DESTINATION_HEIGHT,
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
     architecture_boxes,
+    push_pad_boxes,
     push_trigger_spec,
     room_supports,
     safety_trigger,
@@ -46,7 +45,6 @@ from bhop_gen.layouts import (
     trajectory_map,
     zone_boxes,
 )
-from bhop_gen.geometry.reachability import TELEPORT_TOP_CLEARANCE_MIN
 
 SPAWN_HEIGHT_LAYOUT = 0.4147644043
 DESTINATION_HEIGHT_LAYOUT = 0.0000305176
@@ -207,7 +205,6 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                     assert shaft.center[1] == pytest.approx(entry.center[1])
                     direction = unit_direction(entry.heading)
                     axis = 0 if abs(direction[0]) >= abs(direction[1]) else 1
-                    sign = 1.0 if direction[axis] >= 0.0 else -1.0
                     # The receiver sits `gap` ahead along the dominant axis; the
                     # gap widens from PUSH_EXIT_GAP in PUSH_GAP_STEP up to
                     # PUSH_EXIT_GAP_MAX (a wider receiver needs more room).

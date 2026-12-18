@@ -43,7 +43,6 @@ from bhop_gen.geometry.reachability import (
     v_entry_for,
 )
 from bhop_gen.geometry.secrets import Secret
-from bhop_gen.layouts import PUSH_SPEED_MAX, push_trigger_spec
 from bhop_gen.geometry.trajectory import (
     DEFAULT_WAVE_LEN,
     Ascent,
@@ -55,6 +54,7 @@ from bhop_gen.geometry.trajectory import (
     TrajectoryParams,
     generate,
 )
+from bhop_gen.layouts import PUSH_SPEED_MAX, push_trigger_spec
 
 SWEEP_COUNT: int = 24
 

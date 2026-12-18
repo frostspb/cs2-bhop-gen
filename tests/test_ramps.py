@@ -10,9 +10,9 @@ from bhop_gen.geometry.aabb import Aabb, clearance
 from bhop_gen.geometry.mesh import fmt_float, mesh_world_aabb
 from bhop_gen.geometry.ramps import (
     BOOST,
+    PROTOTYPE_ROTATION,
     SLOPE_MAX,
     SLOPE_MIN,
-    PROTOTYPE_ROTATION,
     SurfRamp,
     flight_time,
     landing_point,
