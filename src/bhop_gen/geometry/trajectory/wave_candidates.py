@@ -98,6 +98,95 @@ def _push_receiver_options(
     return options
 
 
+def _platforms_clear(aabb: Aabb, earlier_platforms, clearance: float) -> bool:
+    """True when no earlier platform comes closer than ``clearance``."""
+    if not earlier_platforms:
+        return True
+
+    return min_clearance(aabb, earlier_platforms) >= clearance
+
+
+def _ramps_clear(aabb: Aabb, earlier_ramps, clearance: float) -> bool:
+    """True when no earlier ramp comes closer than ``clearance``."""
+    if not earlier_ramps:
+        return True
+
+    return min_clearance(aabb, earlier_ramps) >= clearance
+
+
+def _candidate_solids_clear(
+    candidate: Platform,
+    candidate_ramp,
+    prev: Platform,
+    earlier_platforms,
+    earlier_ramps,
+    clearance: float,
+) -> bool:
+    """Clearance to the early solids plus an unobstructed ramp neighbour."""
+    if not _platforms_clear(candidate.aabb, earlier_platforms, clearance):
+        return False
+    if not _ramps_clear(candidate.aabb, earlier_ramps, clearance):
+        return False
+    if candidate_ramp is None:
+        return True
+    if overlap(candidate.aabb, candidate_ramp.aabb):
+        return False
+
+    return _ramp_neighbour_ok(candidate_ramp.aabb, prev.aabb) and _ramp_neighbour_ok(
+        candidate_ramp.aabb, candidate.aabb
+    )
+
+
+def _shaft_body_clear(shaft: Aabb, candidate: Platform, candidate_ramp, chain, ramps, shafts) -> bool:
+    """True when the shaft column itself intersects no solid."""
+    if any(overlap(shaft, p.aabb) for p in chain):
+        return False
+    if overlap(shaft, candidate.aabb):
+        return False
+    if any(overlap(shaft, ramp.aabb) for _, ramp in ramps):
+        return False
+    if candidate_ramp is not None and overlap(shaft, candidate_ramp.aabb):
+        return False
+
+    return not any(overlap(shaft, other) for _, other in shafts)
+
+
+def _shaft_exit_prism(shaft: Aabb, candidate: Platform) -> Aabb:
+    """Prism above the shaft exit: the straight-up launch volume."""
+    from ..reachability import PUSH_EXIT_CLEARANCE_Z  # local: reachability imports this package
+
+    return Aabb(
+        (shaft.min[0], shaft.min[1], shaft.max[2]),
+        (
+            shaft.max[0],
+            shaft.max[1],
+            candidate.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z,
+        ),
+    )
+
+
+def _shaft_exit_clear(shaft: Aabb, candidate: Platform, candidate_ramp, chain, ramps, shafts) -> bool:
+    """The prism above the shaft exit (shaft footprint, up to ``PUSH_EXIT_CLEARANCE_Z``
+    above the receiver top) must be free of every solid so the launch leaves cleanly."""
+    exit_prism = _shaft_exit_prism(shaft, candidate)
+    if any(overlap(exit_prism, p.aabb) for p in chain):
+        return False
+    if any(overlap(exit_prism, ramp.aabb) for _, ramp in ramps):
+        return False
+    if candidate_ramp is not None and overlap(exit_prism, candidate_ramp.aabb):
+        return False
+
+    return not any(overlap(exit_prism, other) for _, other in shafts)
+
+
+def _shaft_clear(shaft: Aabb, candidate: Platform, candidate_ramp, chain, ramps, shafts) -> bool:
+    """True when the shaft column and its exit prism are both unobstructed."""
+    if not _shaft_body_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts):
+        return False
+
+    return _shaft_exit_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts)
+
+
 def _choose_candidate(
     options,
     candidate_ramp,
@@ -111,22 +200,17 @@ def _choose_candidate(
     params: TrajectoryParams,
 ) -> tuple[Platform, Aabb | None] | None:
     """First option clear of every solid (clearance, cross-tier, shaft exit prism)."""
-    from ..reachability import PUSH_EXIT_CLEARANCE_Z  # local: reachability imports this package
-
     earlier_platforms = [p.aabb for p in chain[:-1]]
     earlier_ramps = [ramp.aabb for _, ramp in ramps]
 
-    chosen: tuple[Platform, Aabb | None] | None = None
     for candidate, shaft in options:
-        if earlier_platforms and min_clearance(candidate.aabb, earlier_platforms) < params.clearance:
-            continue
-        if earlier_ramps and min_clearance(candidate.aabb, earlier_ramps) < params.clearance:
-            continue
-        if candidate_ramp is not None and overlap(candidate.aabb, candidate_ramp.aabb):
-            continue
-        if candidate_ramp is not None and (
-            not _ramp_neighbour_ok(candidate_ramp.aabb, prev.aabb)
-            or not _ramp_neighbour_ok(candidate_ramp.aabb, candidate.aabb)
+        if not _candidate_solids_clear(
+            candidate,
+            candidate_ramp,
+            prev,
+            earlier_platforms,
+            earlier_ramps,
+            params.clearance,
         ):
             continue
         if not _cross_tier_ok(
@@ -140,41 +224,11 @@ def _choose_candidate(
             continue
         if any(overlap(candidate.aabb, other) for _, other in shafts):
             continue
-        if shaft is not None:
-            if any(overlap(shaft, p.aabb) for p in chain):
-                continue
-            if overlap(shaft, candidate.aabb):
-                continue
-            if any(overlap(shaft, ramp.aabb) for _, ramp in ramps):
-                continue
-            if candidate_ramp is not None and overlap(shaft, candidate_ramp.aabb):
-                continue
-            if any(overlap(shaft, other) for _, other in shafts):
-                continue
-            # The prism above the shaft exit (shaft footprint, up to
-            # PUSH_EXIT_CLEARANCE_Z above the receiver top) must be
-            # free of every solid so the straight-up launch leaves
-            # the shaft cleanly.
-            exit_prism = Aabb(
-                (shaft.min[0], shaft.min[1], shaft.max[2]),
-                (
-                    shaft.max[0],
-                    shaft.max[1],
-                    candidate.aabb.max[2] + PUSH_EXIT_CLEARANCE_Z,
-                ),
-            )
-            if any(overlap(exit_prism, p.aabb) for p in chain):
-                continue
-            if any(overlap(exit_prism, ramp.aabb) for _, ramp in ramps):
-                continue
-            if candidate_ramp is not None and overlap(exit_prism, candidate_ramp.aabb):
-                continue
-            if any(overlap(exit_prism, other) for _, other in shafts):
-                continue
-        chosen = (candidate, shaft)
-        break
+        if shaft is not None and not _shaft_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts):
+            continue
+        return (candidate, shaft)
 
-    return chosen
+    return None
 
 
 def _assemble_waves(
