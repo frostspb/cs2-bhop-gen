@@ -24,11 +24,6 @@ MAX_LINES = 450
 COMPLEXITY_ONLY = frozenset(
     {
         "geometry/ramps.py",
-
-
-        "geometry/trajectory/generate.py",
-        "geometry/trajectory/plan.py",
-        "geometry/trajectory/waves.py",
     }
 )
 
