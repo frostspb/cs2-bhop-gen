@@ -390,7 +390,7 @@ def test_build_document_layout_selection() -> None:
     assert medium.ramp_every == 4
     default_document = build_document(13, 1)
     medium_traj = generate(medium)
-    assert _mask_ids(default_document.dump()) == _mask_ids(trajectory_map(medium_traj).dump())
+    assert _mask_ids(default_document.dump()) == _mask_ids(trajectory_map(medium_traj, seed=1).dump())
     # 13 platforms, the ramps for segments 2, 6 and 9, plus the architecture.
     assert len(default_document.world_meshes()) == 13 + 3 + len(architecture_boxes(medium_traj)) + len(zone_boxes(medium_traj)) + len(room_supports(medium_traj)) + len(push_pad_boxes(medium_traj))
 

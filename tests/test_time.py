@@ -168,8 +168,9 @@ def test_day_output_matches_pre_stage_3_4_anchor() -> None:
         ("linear_default", build_document(5, 0, 0), "c7ee8e1e6e7436e7d7e1a306e304f02907d43973368dc3f3d51216337dcbbcb0"),
         # traj_default re-anchored 2026-12-19 (safety trigger spans the whole base
         # slab) and again the same day for the push lab port: push zones are now
-        # 64 u tall, spawnflags 4225, triggeronstarttouch 1, speed * 1.10.
-        ("traj_default", build_document(12, 1, 4), "7a5588c02f960dbb684ccd16feca466893d04b83c9d5b751da21f53abe22452c"),
+        # 64 u tall, spawnflags 4225, triggeronstarttouch 1, speed * 1.10; and 2026-12-20
+        # for the ground slot: the base slab takes a per-seed theme variant.
+        ("traj_default", build_document(12, 1, 4), "aa12389bcd285461b5c697175d82478626c1e98a4f660fc8c4c5d8586f80d823"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),

@@ -26,6 +26,8 @@ from bhop_gen.layouts import (
 )
 from bhop_gen.themes import (
     DEFAULT_THEME,
+    GROUND_MAX,
+    GROUND_MIN,
     MATERIAL_PATTERN,
     SLOT_NAMES,
     ThemePreset,
@@ -52,6 +54,10 @@ EXPECTED_MATERIALS = {
         "push": "materials/props/hazardstrip001a.vmat",
         "room": "materials/pbr_defaults/default_concrete_wall002.vmat",
         "sky": "materials/skybox/sky_cs15_daylight01_hdr.vmat",
+        "ground": [
+            "materials/asphalt/hr_c/hr_asphalt_001.vmat",
+            "materials/dev/cobblestone_001.vmat",
+        ],
     },
     "flat_plastic_lab": {
         "base": "materials/de_overpass/misc/gray_50.vmat",
@@ -62,6 +68,10 @@ EXPECTED_MATERIALS = {
         "push": "materials/de_overpass/misc/orange_blend.vmat",
         "room": "materials/plaster/plasterceiling_int_01.vmat",
         "sky": "materials/skybox/sky_csgo_cloudy01.vmat",
+        "ground": [
+            "materials/ground/hr_g/hr_gravel_001.vmat",
+            "materials/stone/hr_stone/hr_pebbledash_001.vmat",
+        ],
     },
     "concrete_facility": {
         "base": "materials/concrete/hr_c/hr_concrete_floor_001.vmat",
@@ -72,6 +82,10 @@ EXPECTED_MATERIALS = {
         "push": "materials/de_nuke/hr_nuke/hazard_stripe_001.vmat",
         "room": "materials/concrete/hr_c/hr_concrete_wall_001.vmat",
         "sky": "materials/skybox/sky_de_overpass_01.vmat",
+        "ground": [
+            "materials/nature/hr_c/hr_grass_dirt_blend_001.vmat",
+            "materials/shared_base/grass/grass_001.vmat",
+        ],
     },
     "hazard_industrial": {
         "base": "materials/metal/hr_metal/hr_metal_panel_001.vmat",
@@ -82,6 +96,11 @@ EXPECTED_MATERIALS = {
         "push": "materials/pbr_defaults/default_orange001.vmat",
         "room": "materials/trim/metal_trim_painted_01.vmat",
         "sky": "materials/skybox/sky_de_nuke.vmat",
+        "ground": [
+            "materials/asphalt/hr_c/hr_asphalt_001.vmat",
+            "materials/asphalt/hr_c/hr_asphalt_gravel_blend_001_cheap.vmat",
+            "materials/shared_base/grass/grass_001.vmat",
+        ],
     },
 }
 
@@ -110,6 +129,10 @@ def test_packaged_themes_json_format() -> None:
             assert MATERIAL_PATTERN.match(getattr(theme, slot))
         assert theme.skyname == expected["sky"]
         assert MATERIAL_PATTERN.match(theme.skyname)
+        # The base-slab variants: a per-seed choice, unique within the theme.
+        assert theme.ground == tuple(expected["ground"])
+        assert GROUND_MIN <= len(theme.ground) <= GROUND_MAX
+        assert not set(theme.ground) & set(theme.slots.values())
         assert theme.light.color == "255 255 255"
         assert theme.light.brightness == "0.7"
         assert theme.light.skyintensity == "1.0"
@@ -154,6 +177,7 @@ def _valid_payload() -> dict:
                 "finish": "materials/a/finish.vmat",
                 "push": "materials/a/push.vmat",
                 "room": "materials/a/room.vmat",
+                "ground": ["materials/a/ground_a.vmat", "materials/a/ground_b.vmat"],
                 "sky": {"skyname": "materials/sky/sky.vmat"},
                 "light": {"color": "255 255 255", "brightness": "0.7", "skyintensity": "1.0"},
             }
@@ -189,6 +213,32 @@ def test_validation_rejects_bad_payloads() -> None:
     with pytest.raises(ValueError):
         validate_themes(same_role)
 
+    ground_missing = _valid_payload()
+    del ground_missing["themes"]["greybox_dev"]["ground"]
+    with pytest.raises(ValueError, match="slot 'ground' must be a list"):
+        validate_themes(ground_missing)
+
+    ground_one = _valid_payload()
+    ground_one["themes"]["greybox_dev"]["ground"] = ["materials/a/ground_a.vmat"]
+    with pytest.raises(ValueError, match="slot 'ground' must be a list"):
+        validate_themes(ground_one)
+
+    ground_reuse = _valid_payload()
+    ground_reuse["themes"]["greybox_dev"]["ground"] = [
+        "materials/a/base.vmat",
+        "materials/a/ground_b.vmat",
+    ]
+    with pytest.raises(ValueError, match="reuses material"):
+        validate_themes(ground_reuse)
+
+    ground_twice = _valid_payload()
+    ground_twice["themes"]["greybox_dev"]["ground"] = [
+        "materials/a/ground_a.vmat",
+        "materials/a/ground_a.vmat",
+    ]
+    with pytest.raises(ValueError, match="reuses material"):
+        validate_themes(ground_twice)
+
     no_default = _valid_payload()
     no_default["default"] = "other"
     with pytest.raises(ValueError, match="default theme"):
@@ -220,6 +270,24 @@ def _properties(entity: Element) -> Element:
 def _sample_trajectory():
     params = TrajectoryParams.for_preset("medium", count=25, seed=1)
     return generate(params)
+
+
+def test_ground_material_is_reproducible_per_seed() -> None:
+    theme = get_theme("hazard_industrial")
+    # Reproducible, always one of the theme variants, off the trajectory stream.
+    picks = {seed: theme.ground_material(seed) for seed in range(60)}
+    assert set(picks.values()) <= set(theme.ground)
+    assert len(set(picks.values())) == len(theme.ground)
+    assert theme.ground_material(7) == theme.ground_material(7)
+    # The choice never touches the geometry: same seed, same meshes, other slab material.
+    traj = _sample_trajectory()
+    first = trajectory_map(traj, theme.name, seed=0)
+    second = trajectory_map(traj, theme.name, seed=next(s for s in picks if picks[s] != picks[0]))
+    slab_a = first.world_meshes()[len(traj.platforms) + len(traj.ramps)]
+    slab_b = second.world_meshes()[len(traj.platforms) + len(traj.ramps)]
+    assert _mesh_material(slab_a) == picks[0]
+    assert _mesh_material(slab_b) != _mesh_material(slab_a)
+    assert mesh_world_aabb(slab_a) == mesh_world_aabb(slab_b)
 
 
 def test_linear_map_uses_theme_materials_sky_and_light() -> None:
@@ -292,7 +360,9 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
     for mesh in meshes[offset : offset + ramp_count]:
         assert _mesh_material(mesh) == theme.ramp
     offset += ramp_count
-    for mesh in meshes[offset : offset + len(architecture)]:
+    # The base slab is architecture[0] and takes the per-seed ground variant.
+    assert _mesh_material(meshes[offset]) == theme.ground_material(0)
+    for mesh in meshes[offset + 1 : offset + len(architecture)]:
         assert _mesh_material(mesh) == theme.base_alt
     offset += len(architecture)
     for mesh in meshes[offset : offset + len(rooms)]:
@@ -445,6 +515,6 @@ def test_every_theme_material_and_sky_exists_in_pak01() -> None:
     entries = _pak01_entries()
     themes = load_themes()
     for theme in themes.values():
-        paths = list(theme.slots.values()) + [theme.skyname]
+        paths = list(theme.slots.values()) + list(theme.ground) + [theme.skyname]
         for path in paths:
             assert f"{path}_c" in entries, f"{theme.name}: {path} missing from pak01_dir.vpk"

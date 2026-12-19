@@ -18,6 +18,8 @@ THEMES_RESOURCE = "data/themes.json"
 DEFAULT_THEME = "hazard_industrial"
 RANDOM_THEME = "random"
 SLOT_NAMES = ("base", "base_alt", "ramp", "checkpoint", "finish", "push", "room")
+#: The base-slab material is a list of 2-3 contrast variants; the map seed picks one.
+GROUND_MIN, GROUND_MAX = 2, 3
 MATERIAL_PATTERN = re.compile(r"^materials/[^\s\\]+\.vmat$")
 
 # --- time of day (Stage 3.4) ------------------------------------------------
@@ -52,11 +54,17 @@ class ThemePreset:
     room: str
     skyname: str
     light: LightPreset
+    #: Base-slab variants (2-3); :func:`ground_material` picks one per map seed.
+    ground: tuple[str, ...]
 
     @property
     def slots(self) -> dict[str, str]:
         """Mapping of the seven material slot names to their vmat paths."""
         return {name: getattr(self, name) for name in SLOT_NAMES}
+
+    def ground_material(self, seed: int) -> str:
+        """Base-slab material for a map ``seed``: reproducible, off the trajectory stream."""
+        return random.Random(f"ground:{self.name}:{seed}").choice(self.ground)
 
 
 def _require_string(value: Any, where: str) -> str:
@@ -93,6 +101,7 @@ def _parse_theme(name: Any, raw: Any) -> ThemePreset:
                 f"{where} reuses material {path!r} in slots {seen[path]!r} and {slot!r}"
             )
         seen[path] = slot
+    ground = _validate_ground(raw.get("ground"), slots, where)
     if slots["base"] == slots["ramp"] or slots["base"] == slots["finish"] or slots["ramp"] == slots["finish"]:
         raise ValueError(f"{where} must use distinct base, ramp and finish materials")
 
@@ -113,8 +122,27 @@ def _parse_theme(name: Any, raw: Any) -> ThemePreset:
         label=_require_string(raw.get("label"), f"{where} label"),
         skyname=skyname,
         light=LightPreset(color=color, brightness=brightness, skyintensity=skyintensity),
+        ground=ground,
         **slots,
     )
+
+
+def _validate_ground(value: Any, slots: dict[str, str], where: str) -> tuple[str, ...]:
+    """``ground`` is a list of distinct materials, none reused from the scalar slots."""
+    if not isinstance(value, list) or not GROUND_MIN <= len(value) <= GROUND_MAX:
+        raise ValueError(
+            f"{where} slot 'ground' must be a list of {GROUND_MIN}-{GROUND_MAX} materials, "
+            f"got {value!r}"
+        )
+    seen = {path: slot for slot, path in slots.items()}
+    ground: list[str] = []
+    for index, item in enumerate(value):
+        path = _validate_material(item, f"{where} slot 'ground'[{index}]")
+        if path in seen:
+            raise ValueError(f"{where} reuses material {path!r} in ground[{index}] and {seen[path]!r}")
+        seen[path] = f"ground[{index}]"
+        ground.append(path)
+    return tuple(ground)
 
 
 def validate_themes(payload: Any) -> dict[str, ThemePreset]:

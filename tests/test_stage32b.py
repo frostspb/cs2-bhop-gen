@@ -674,23 +674,23 @@ def test_cli_waves_and_ascent_height(tmp_path: Path) -> None:
     assert default_params.wave_len == DEFAULT_WAVE_LEN
     assert default_params.ascent == "push"
     assert _mask_ids(default.dump()) == _mask_ids(
-        trajectory_map(generate(default_params)).dump()
+        trajectory_map(generate(default_params), seed=seed).dump()
     )
 
     off = build_document(count, seed, waves="off")
     off_params = replace(default_params, wave_len=None)
-    assert _mask_ids(off.dump()) == _mask_ids(trajectory_map(generate(off_params)).dump())
+    assert _mask_ids(off.dump()) == _mask_ids(trajectory_map(generate(off_params), seed=seed).dump())
     assert off.entities("trigger_push") == []
 
     ramp = build_document(count, seed, waves="ramp")
     ramp_params = replace(default_params, ascent="ramp")
-    assert _mask_ids(ramp.dump()) == _mask_ids(trajectory_map(generate(ramp_params)).dump())
+    assert _mask_ids(ramp.dump()) == _mask_ids(trajectory_map(generate(ramp_params), seed=seed).dump())
     assert ramp.entities("trigger_push") == []
 
     raised = build_document(count, seed, ascent_height=768)
     raised_params = replace(default_params, ascent_height=768.0)
     assert _mask_ids(raised.dump()) == _mask_ids(
-        trajectory_map(generate(raised_params)).dump()
+        trajectory_map(generate(raised_params), seed=seed).dump()
     )
     speeds = {_properties(e).get("speed") for e in default.entities("trigger_push")}
     raised_speeds = {_properties(e).get("speed") for e in raised.entities("trigger_push")}

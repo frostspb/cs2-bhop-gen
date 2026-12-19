@@ -297,8 +297,13 @@ def trajectory_map(
     trajectory: Trajectory,
     theme: ThemePreset | str | None = None,
     time: TimePreset | str = DEFAULT_TIME,
+    seed: int = 0,
 ) -> MapDocument:
-    """Map for ``trajectory``: platforms, ramps, support structures, spawns, per-tier teleports and pushes."""
+    """Map for ``trajectory``: platforms, ramps, support structures, spawns, per-tier teleports and pushes.
+
+    ``seed`` only selects the base-slab material variant (``theme.ground``); the
+    geometry never depends on it.
+    """
     if not trajectory.platforms:
         raise ValueError("trajectory must contain at least one platform")
 
@@ -321,7 +326,10 @@ def trajectory_map(
 
     volumes = teleport_volumes(trajectory)
     architecture = architecture_boxes(trajectory)
-    for box in architecture:
+    # The base slab is architecture[0] (emission order, see ``architecture_boxes``).
+    if architecture:
+        document.platform(architecture[0], preset.ground_material(seed))
+    for box in architecture[1:]:
         document.platform(box, preset.base_alt)
     base_top = architecture[0].center[2] + architecture[0].size[2] / 2.0
 

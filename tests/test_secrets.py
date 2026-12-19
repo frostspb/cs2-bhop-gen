@@ -510,7 +510,7 @@ def test_cli_secrets_off_and_on(tmp_path: Path) -> None:
     off = build_document(25, 2, secrets="off")
     assert _mask_ids(off.dump()) != _mask_ids(on.dump())
     off_params = TrajectoryParams.for_preset("medium", count=25, seed=2, secrets_count=0)
-    assert _mask_ids(off.dump()) == _mask_ids(trajectory_map(generate(off_params)).dump())
+    assert _mask_ids(off.dump()) == _mask_ids(trajectory_map(generate(off_params), seed=2).dump())
     with pytest.raises(ValueError):
         build_document(25, 2, secrets="maybe")
 

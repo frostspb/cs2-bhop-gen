@@ -7,7 +7,9 @@ in ``tests/test_params_validate.py``.  Usage::
 
     python scripts/snapshot_hashes.py [--write PATH] [--compare PATH]
 
-Without arguments the snapshot is compared with ``tests/data/hashes_before_pass2.json``
+Without arguments the snapshot is compared with ``tests/data/hashes_sprint_start.json``
+(the current feature baseline, refreshed after each accepted feature step; the older
+``hashes_before_pass2.json`` is kept as the pass-2 record)
 (exit 0 identical, 1 different, 2 unreadable reference).
 """
 
@@ -30,7 +32,7 @@ from test_time import _mask_ids  # noqa: E402  (shared GUID/reference mask)
 
 PRESETS: tuple[str, ...] = ("easy", "medium", "hard")
 SEEDS: range = range(10)
-DEFAULT_REFERENCE = ROOT / "tests" / "data" / "hashes_before_pass2.json"
+DEFAULT_REFERENCE = ROOT / "tests" / "data" / "hashes_sprint_start.json"
 
 
 def vmap_hashes() -> dict[str, str]:

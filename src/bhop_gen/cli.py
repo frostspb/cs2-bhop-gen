@@ -118,7 +118,7 @@ def build_document(
     preset_theme = resolve_theme(theme, seed)
     if trajectory is None:
         return linear_map(count, theme=preset_theme, time=time_preset)
-    return trajectory_map(trajectory, preset_theme, time=time_preset)
+    return trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed)
 
 
 def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
@@ -257,7 +257,7 @@ def _generate(
     document = (
         linear_map(count, theme=preset_theme, time=time_preset)
         if trajectory is None
-        else trajectory_map(trajectory, preset_theme, time=time_preset)
+        else trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed)
     )
     text = document.dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
