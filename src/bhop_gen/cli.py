@@ -1,4 +1,4 @@
-"""Command line entry point: ``python -m bhop_gen {gen,compile,all}``."""
+"""Command line entry point: ``python -m bhop_gen {gen,compile,all,lab}``."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from bhop_gen.geometry.trajectory import (
 )
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import linear_map, trajectory_map
+from bhop_gen.push_lab import format_lab_report, lab_variants, push_lab_map
 from bhop_gen.themes import (
     DEFAULT_THEME,
     DEFAULT_TIME,
@@ -207,6 +208,20 @@ def _build_parser() -> argparse.ArgumentParser:
     both.add_argument("--out", help="output .vmap path (default: CS2 addon maps dir)")
     both.add_argument("--cs2-root", type=Path, default=DEFAULT_CS2_ROOT)
     _add_layout_arguments(both)
+
+    lab = commands.add_parser("lab", help="write and compile the trigger_push lab")
+    lab.add_argument("--name", required=True, help="map name (bhop_push_lab)")
+    lab.add_argument("--out", help="output .vmap path (default: CS2 addon maps dir)")
+    lab.add_argument("--cs2-root", type=Path, default=DEFAULT_CS2_ROOT)
+    lab.add_argument(
+        "--theme", default=DEFAULT_THEME, help=f"map theme name (default: {DEFAULT_THEME})"
+    )
+    lab.add_argument(
+        "--time",
+        choices=TIME_NAMES,
+        default=DEFAULT_TIME,
+        help=f"time of day: {TIME_DAY} (theme light) or night (default: {DEFAULT_TIME})",
+    )
     return parser
 
 
@@ -290,6 +305,15 @@ def main(argv: list[str] | None = None) -> int:
     vmap = Path(out) if out else default_vmap(cs2_root, args.name)
 
     try:
+        if args.command == "lab":
+            document = push_lab_map(
+                getattr(args, "theme", DEFAULT_THEME), getattr(args, "time", DEFAULT_TIME)
+            )
+            print(format_lab_report(lab_variants()))
+            text = document.dump()
+            vmap.parent.mkdir(parents=True, exist_ok=True)
+            vmap.write_text(text, encoding="utf-8")
+            print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
         if args.command in ("gen", "all"):
             _generate(
                 vmap,
@@ -304,12 +328,12 @@ def main(argv: list[str] | None = None) -> int:
                 validate=_validation_enabled(args),
                 time=getattr(args, "time", DEFAULT_TIME),
             )
-        if args.command in ("compile", "all"):
+        if args.command in ("compile", "all", "lab"):
             result = _compile(vmap, cs2_root)
             if not result.ok:
                 print(f"error: resourcecompiler failed (exit {result.returncode})", file=sys.stderr)
                 return 1
-            if args.command == "all":
+            if args.command in ("all", "lab"):
                 dest = publish_vpk(result.output_vpk, cs2_root, args.name)
                 print(f"published: {dest}")
     except Exception as exc:  # noqa: BLE001 - the CLI boundary turns failures into exit codes

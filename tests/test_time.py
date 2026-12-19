@@ -166,7 +166,9 @@ def test_day_output_matches_pre_stage_3_4_anchor() -> None:
     """Masked day dumps are byte-identical to the output before Stage 3.4."""
     anchors = [
         ("linear_default", build_document(5, 0, 0), "c7ee8e1e6e7436e7d7e1a306e304f02907d43973368dc3f3d51216337dcbbcb0"),
-        ("traj_default", build_document(12, 1, 4), "8622be4faf0aaf7e302e03ae1bc60e8e69846da7c414834e3c9d432bfe1f3a21"),
+        # traj_default re-anchored 2026-12-19: the safety trigger now spans the
+        # whole base slab (rooms included), so its brush size changed.
+        ("traj_default", build_document(12, 1, 4), "9485d8a42cc6b1aea32af6577f5c969555d9b09b195f3800f8f30904c0d69b10"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),

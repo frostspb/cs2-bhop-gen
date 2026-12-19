@@ -117,6 +117,18 @@ def test_trigger_push_builder_props_brush_and_roundtrip() -> None:
     with pytest.raises(ValueError):
         document.trigger_push(box, speed=0)
 
+    # Experimental variants (push lab): Once Only + start-touch variants.
+    once = document.trigger_push(
+        box, (81.5, 30.0, 0.0), 970, spawnflags=4224, triggeronstarttouch=True
+    )
+    once_props = _properties(once)
+    assert once_props.get("spawnflags") == "4224"
+    assert once_props.get("triggeronstarttouch") == "1"
+    assert once_props.get("pushdir") == "81.5 30 0"
+    assert sum(1 for attr in once_props.attrs if attr.key == "spawnflags") == 1
+    with pytest.raises(ValueError):
+        document.trigger_push(box, spawnflags=0)
+
     text = document.dump()
     validate(text)
     assert write(parse(text)) == text

@@ -355,7 +355,10 @@ def room_supports(
     Rooms stand beyond the playable bounds and the per-tier fall teleport
     volumes stay within ``TELEPORT_MARGIN`` of their tier bounds, so a post
     shares at most a face with a teleport slab and never intersects any
-    ``trigger_teleport`` volume (a post that somehow would is dropped).
+    ``trigger_teleport`` volume (a post that somehow would is dropped).  The
+    whole-map safety trigger is not in that check: it spans the base slab up to
+    below the lowest platform, so the posts stand inside the invisible volume,
+    exactly like the support columns.
     """
     # Late-bound on purpose: tests monkeypatch ``bhop_gen.layouts.<name>``.
     from bhop_gen import layouts  # noqa: PLC0415

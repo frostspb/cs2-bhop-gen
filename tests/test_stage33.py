@@ -39,6 +39,7 @@ from bhop_gen.layouts import (
     linear_map,
     room_outer_aabb,
     room_supports,
+    safety_trigger,
     secret_zones,
     support_columns,
     teleport_volumes,
@@ -318,8 +319,21 @@ def test_room_supports_never_intersect_any_trigger() -> None:
                 for entity in document.entities(kind)
             ]
             assert triggers
+            # The whole-map safety trigger spans the base slab, so the posts
+            # stand inside that one invisible volume (like the columns do).
+            safety = safety_trigger(traj)
+            assert safety is not None
+            safety_box = Aabb.from_box(safety.box)
+            emitted = [
+                trigger
+                for trigger in triggers
+                if trigger.min != pytest.approx(safety_box.min, abs=1e-3)
+                or trigger.max != pytest.approx(safety_box.max, abs=1e-3)
+            ]
+            assert len(emitted) == len(triggers) - 1
             for support in supports:
-                for trigger in triggers:
+                assert overlap(support, safety_box)
+                for trigger in emitted:
                     assert not overlap(support, trigger)
             # The same holds against the planned per-tier fall slabs and the
             # finish/secret trigger volumes directly.
@@ -331,6 +345,35 @@ def test_room_supports_never_intersect_any_trigger() -> None:
                 if ascent.shaft_aabb is not None:
                     for support in supports:
                         assert not overlap(support, ascent.shaft_aabb)
+
+
+def test_safety_trigger_covers_the_whole_base_slab() -> None:
+    for preset in Difficulty:
+        for seed in range(10):
+            traj = generate(TrajectoryParams.for_preset(preset, count=25, seed=seed))
+            base = base_slab(traj)
+            safety = safety_trigger(traj)
+            assert base is not None and safety is not None
+            safety_box = Aabb.from_box(safety.box)
+            for axis in (0, 1):
+                assert safety.box.size[axis] == pytest.approx(base.size[axis])
+                assert safety.box.center[axis] == pytest.approx(base.center[axis])
+            # Every room footprint (the strip beside the playable bounds) is
+            # inside the trigger in XY; some rooms were outside the old one.
+            playable = traj.bounds.expanded(BASE_SLAB_MARGIN)
+            footprints = [room_outer_aabb(room) for room in _rooms(traj)]
+            assert all(_xy_inside(safety_box, footprint) for footprint in footprints)
+            assert any(not _xy_inside(playable, footprint) for footprint in footprints)
+
+
+def _xy_inside(outer: Aabb, inner: Aabb) -> bool:
+    """``inner`` lies within ``outer`` on the X/Y axes (Z ignored)."""
+    return (
+        outer.min[0] <= inner.min[0] + 1e-6
+        and outer.min[1] <= inner.min[1] + 1e-6
+        and outer.max[0] >= inner.max[0] - 1e-6
+        and outer.max[1] >= inner.max[1] - 1e-6
+    )
 
 
 def test_architecture_clears_solids_and_shafts() -> None:

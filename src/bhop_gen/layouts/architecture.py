@@ -48,16 +48,27 @@ BASE_SLAB_THICKNESS: float = 64.0
 BASE_SLAB_SLAB_CLEARANCE: float = 64.0
 
 
+def _slab_footprint(trajectory: Trajectory) -> Aabb:
+    """XY rectangle under the whole map: playable bounds expanded by
+    ``BASE_SLAB_MARGIN`` plus every finish/secret room's outer footprint
+    expanded by ``ROOM_SUPPORT_MARGIN``."""
+    # Late-bound on purpose: tests monkeypatch ``bhop_gen.layouts.<name>``.
+    from bhop_gen import layouts  # noqa: PLC0415
+
+    footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
+    for room in layouts._map_rooms(trajectory):
+        footprint = footprint.union(room_outer_aabb(room).expanded(ROOM_SUPPORT_MARGIN))
+    return footprint
+
+
 def base_slab(
     trajectory: Trajectory,
     volumes: Tuple[TeleportVolume, ...] | None = None,
 ) -> Box | None:
     """Wide base slab under the whole map, hiding the black skybox bottom.
 
-    XY is the bounding rectangle of the trajectory bounds expanded by
-    ``BASE_SLAB_MARGIN`` and every finish/secret room's outer footprint (floor
-    and walls) expanded by ``ROOM_SUPPORT_MARGIN``; without rooms this is
-    exactly the bounds-expanded rectangle centred on the bounds.  The top sits
+    XY is :func:`_slab_footprint`; without rooms this is exactly the
+    bounds-expanded rectangle centred on the bounds.  The top sits
     ``BASE_SLAB_SLAB_CLEARANCE`` below the lowest per-tier ``trigger_teleport``
     slab bottom (Bug 1-2: no fall volume may reach the slab) and the slab is
     ``BASE_SLAB_THICKNESS`` thick.
@@ -79,9 +90,7 @@ def base_slab(
     # tier owning the lowest platforms got no free catcher its top is far above
     # them, so clamp the top below the trajectory bounds as well.
     top = min(lowest_slab_bottom, trajectory.bounds.min[2]) - BASE_SLAB_SLAB_CLEARANCE
-    footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
-    for room in layouts._map_rooms(trajectory):
-        footprint = footprint.union(room_outer_aabb(room).expanded(ROOM_SUPPORT_MARGIN))
+    footprint = _slab_footprint(trajectory)
     center_x, center_y, _ = footprint.center
     return Box(
         center=(center_x, center_y, top - BASE_SLAB_THICKNESS / 2.0),
@@ -291,11 +300,13 @@ SAFETY_TRIGGER_MIN_THICKNESS: float = 16.0
 class SafetyTrigger:
     """Whole-map ``trigger_teleport`` under every fall (Bug 1-2).
 
-    One brush spans the playable bounds (expanded by ``BASE_SLAB_MARGIN``) from
+    One brush spans the base slab footprint (:func:`_slab_footprint`: playable
+    bounds expanded by ``BASE_SLAB_MARGIN`` plus the finish/secret rooms) from
     the slab top up to
     ``SAFETY_TRIGGER_GAP`` below the lowest per-tier catcher slab, so any fall
     that misses a tier catcher is still teleported to ``targetname`` (the tier
-    0 destination) instead of landing on the base slab.
+    0 destination) instead of landing on the base slab.  Room support posts
+    pierce it (an invisible volume, as with columns) and are kept.
     """
 
     box: Box
@@ -336,9 +347,8 @@ def safety_trigger(
     if top - base_top < SAFETY_TRIGGER_MIN_THICKNESS:
         return None
     first = min(volumes, key=lambda volume: volume.tier_index)
-    # Footprint: playable bounds only (rooms stand ROOM_CLEARANCE beyond, so
-    # their support posts never pierce the safety trigger).
-    footprint = trajectory.bounds.expanded(BASE_SLAB_MARGIN)
+    # Footprint: the whole base slab, so the strip beside the rooms is covered.
+    footprint = Aabb.from_box(base)
     return SafetyTrigger(
         box=Box(
             center=(footprint.center[0], footprint.center[1], (base_top + top) / 2.0),

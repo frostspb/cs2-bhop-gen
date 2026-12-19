@@ -91,6 +91,9 @@ TRIGGER_PUSH_DROPPED_KEYS: Final = frozenset(
     }
 )
 
+#: Default ``trigger_push`` spawnflags (base.fgd): 1 Clients + 4096 account for mass.
+TRIGGER_PUSH_SPAWNFLAGS: Final = 4097
+
 
 @lru_cache(maxsize=1)
 def template_text() -> str:
@@ -437,17 +440,21 @@ class MapDocument:
         box: Box,
         direction: Vec3 = (90.0, 0.0, 0.0),
         speed: int = 40,
+        spawnflags: int = TRIGGER_PUSH_SPAWNFLAGS,
+        triggeronstarttouch: bool = False,
     ) -> Element:
         """``trigger_push`` owning one brush that fills ``box``.
 
         Cloned from the ``trigger_teleport`` template prototype because the
         packaged reference contains no ``trigger_push`` entity.  Per the
         ``base.fgd`` definition its ``entity_properties`` are strings:
-        ``pushdir`` is a Pitch Yaw Roll angle, ``speed`` an integer and
-        ``triggeronstarttouch`` defaults to ``"0"``; the trigger-only
-        properties of the prototype (``target``, ``landmark`` ...) are removed
-        and ``spawnflags "4097"`` (Clients + account for mass) is kept.
+        ``pushdir`` is a Pitch Yaw Roll angle and ``speed`` an integer; the
+        trigger-only properties of the prototype (``target``, ``landmark`` ...)
+        are removed.  ``spawnflags`` defaults to ``4097`` (Clients + account
+        for mass) and ``triggeronstarttouch`` to ``"0"``.
         """
+        if not isinstance(spawnflags, int) or spawnflags <= 0:
+            raise ValueError(f"trigger_push spawnflags must be a positive int, got {spawnflags!r}")
         if not isinstance(speed, int) or speed <= 0:
             raise ValueError(f"trigger_push speed must be a positive int, got {speed!r}")
         if len(direction) != 3:
@@ -465,7 +472,7 @@ class MapDocument:
         push_attrs = [
             Attr("pushdir", "string", format_vec3(direction)),
             Attr("speed", "string", str(speed)),
-            Attr("triggeronstarttouch", "string", "0"),
+            Attr("triggeronstarttouch", "string", "1" if triggeronstarttouch else "0"),
         ]
         rebuilt: list[Attr] = []
         inserted = False
@@ -474,6 +481,9 @@ class MapDocument:
                 continue
             if attr.key == CLASSNAME_KEY:
                 rebuilt.append(Attr(attr.key, attr.type, TRIGGER_PUSH_CLASSNAME))
+                continue
+            if attr.key == "spawnflags":
+                rebuilt.append(Attr(attr.key, attr.type, str(spawnflags)))
                 continue
             rebuilt.append(attr)
             if attr.key == "filtername":
