@@ -95,6 +95,8 @@ from .constants import SPAWN_MARGIN as SPAWN_MARGIN
 from .constants import SPAWN_SPACING as SPAWN_SPACING
 from .constants import TURN_EPS as TURN_EPS
 from .generate import generate as generate
+from .generate_ramp import _flat_hop as _flat_hop
+from .generate_ramp import _ramp_hop as _ramp_hop
 from .mathutil import _xy_footprints_overlap as _xy_footprints_overlap
 from .mathutil import _xy_overlap as _xy_overlap
 from .mathutil import _z_gap as _z_gap
@@ -108,8 +110,8 @@ from .model import Tier as Tier
 from .model import Trajectory as Trajectory
 from .model import TrajectoryError as TrajectoryError
 from .params import TrajectoryParams as TrajectoryParams
-from .plan import _plan_wave_kinds as _plan_wave_kinds
 from .plan import plan_segment_kinds as plan_segment_kinds
+from .plan_kinds import _plan_wave_kinds as _plan_wave_kinds
 from .presets import PRESETS as PRESETS
 from .presets import Difficulty as Difficulty
 from .presets import _deck_state_fits as _deck_state_fits

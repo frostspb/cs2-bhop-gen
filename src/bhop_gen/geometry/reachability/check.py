@@ -10,7 +10,6 @@ from ..ballistics import (
     FIRST_HOP_V_ENTRY,
     PUSH_LANDING_EDGE_MARGIN,
     PUSH_OVERSHOOT_MAX,
-    RAMP_LANDING_MARGIN,
     REACH_MARGIN,
     apex_height,
     edge_gap_2d,
@@ -18,19 +17,20 @@ from ..ballistics import (
     push_arc_hit,
     v_entry_for,
 )
-from ..ramps import landing_point
 from ..trajectory import (
     Difficulty,
     Trajectory,
     unit_direction,
 )
 from .catcher import _check_catcher
+from .check_ramps import _check_ramp_landings
 from .constants import _EPS
 from .destinations import _check_destinations
 from .geom import _corridor_hit, _extra_obstacles, _push_segments, _takeoff
 from .model import ReachabilityReport, Violation
 from .route import build_route, check_route_requirements
-from .rules import _check_push_exit, _check_room_perimeter, _check_teleport_layout
+from .rules import _check_push_exit, _check_room_perimeter
+from .rules_teleport import _check_teleport_layout
 
 # --- validator --------------------------------------------------------------
 
@@ -195,53 +195,6 @@ def _check_hops(
                     severity="error",
                 )
             )
-
-
-def _check_ramp_landings(
-    trajectory: Trajectory,
-    segments,
-    platforms,
-    violations: List[Violation],
-    edges: Dict[int, Set[int]],
-) -> None:
-    """Rule 3 (surf ramps): the landing point keeps ``RAMP_LANDING_MARGIN`` from every edge."""
-    # --- rule 3: surf ramp landing points ----------------------------------
-    for index, ramp in trajectory.ramps:
-        segment = segments[index]
-        departure = platforms[segment.start]
-        landing = platforms[segment.end]
-        target_z = departure.center[2] - segment.drop
-        exit_x, exit_y, _ = ramp.exit_point()
-        point = landing_point(
-            (exit_x, exit_y, departure.center[2]),
-            ramp.exit_velocity(trajectory.params.ramp_entry_speed),
-            target_z=target_z,
-        )
-        margin = min(
-            point[0] - landing.aabb.min[0],
-            landing.aabb.max[0] - point[0],
-            point[1] - landing.aabb.min[1],
-            landing.aabb.max[1] - point[1],
-        )
-        if margin < RAMP_LANDING_MARGIN - _EPS:
-            violations.append(
-                Violation(
-                    "ramp_landing_margin",
-                    index,
-                    (
-                        f"segment {index}: ramp landing point has {margin:.1f} u edge "
-                        f"margin (< {RAMP_LANDING_MARGIN:.0f})"
-                    ),
-                    {
-                        "margin": margin,
-                        "landing": point,
-                        "platform": landing.index,
-                        "drop": segment.drop,
-                    },
-                    severity="warning",
-                )
-            )
-        edges[segment.start].add(segment.end)
 
 
 def _check_push_arcs(

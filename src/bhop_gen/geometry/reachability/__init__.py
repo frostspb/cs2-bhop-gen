@@ -91,6 +91,7 @@ from .catcher import _safety_trigger as _safety_trigger
 from .catcher import _secret_zones as _secret_zones
 from .catcher import _teleport_volumes as _teleport_volumes
 from .check import check_trajectory as check_trajectory
+from .check_ramps import _check_ramp_landings as _check_ramp_landings
 from .constants import _EPS as _EPS
 from .constants import CATCHER_SAMPLES as CATCHER_SAMPLES
 from .constants import DESTINATION_HEIGHT_MAX as DESTINATION_HEIGHT_MAX
@@ -117,4 +118,12 @@ from .model import ReachabilityReport as ReachabilityReport
 from .model import Violation as Violation
 from .rules import _check_push_exit as _check_push_exit
 from .rules import _check_room_perimeter as _check_room_perimeter
-from .rules import _check_teleport_layout as _check_teleport_layout
+from .rules_teleport import _check_teleport_layout as _check_teleport_layout
+from .rules_teleport import _check_teleport_slab_heights as _check_teleport_slab_heights
+from .rules_teleport import _check_teleport_tier_isolation as _check_teleport_tier_isolation
+from .rules_teleport import _check_teleport_under_platforms as _check_teleport_under_platforms
+from .rules_teleport import _teleport_boxes_intersect as _teleport_boxes_intersect
+from .rules_teleport import _teleport_slab_violation as _teleport_slab_violation
+from .rules_teleport import _teleport_under_platform_violation as _teleport_under_platform_violation
+from .rules_teleport import _teleport_valid_platforms as _teleport_valid_platforms
+from .rules_teleport import _tier_volume_overlap_violation as _tier_volume_overlap_violation

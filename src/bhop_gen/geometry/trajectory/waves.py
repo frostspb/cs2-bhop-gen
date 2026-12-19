@@ -15,7 +15,7 @@ from ..ballistics import (
 from .mathutil import ray_exit, unit_direction, wrap_angle
 from .model import Platform, Segment, Trajectory, TrajectoryError
 from .params import TrajectoryParams
-from .plan import _plan_wave_kinds
+from .plan_kinds import _plan_wave_kinds
 from .presets import (
     _fit_drop_to_gap,
     _landing_size,
