@@ -11,6 +11,16 @@ from .constants import _EPS
 from .model import Violation
 
 
+def _edge_margin(point, box) -> float:
+    """Smallest horizontal distance from ``point`` to the XY edges of ``box``."""
+    return min(
+        point[0] - box.min[0],
+        box.max[0] - point[0],
+        point[1] - box.min[1],
+        box.max[1] - point[1],
+    )
+
+
 def _check_ramp_landings(
     trajectory: Trajectory,
     segments,
@@ -31,12 +41,7 @@ def _check_ramp_landings(
             ramp.exit_velocity(trajectory.params.ramp_entry_speed),
             target_z=target_z,
         )
-        margin = min(
-            point[0] - landing.aabb.min[0],
-            landing.aabb.max[0] - point[0],
-            point[1] - landing.aabb.min[1],
-            landing.aabb.max[1] - point[1],
-        )
+        margin = _edge_margin(point, landing.aabb)
         if margin < RAMP_LANDING_MARGIN - _EPS:
             violations.append(
                 Violation(

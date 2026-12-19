@@ -109,8 +109,11 @@ from .model import Segment as Segment
 from .model import Tier as Tier
 from .model import Trajectory as Trajectory
 from .model import TrajectoryError as TrajectoryError
+from .pair_hop import _pair_hop as _pair_hop
+from .pair_hop import pair_exit_origin as pair_exit_origin
 from .params import TrajectoryParams as TrajectoryParams
 from .plan import plan_segment_kinds as plan_segment_kinds
+from .plan_kinds import _plan_ramp_pairs as _plan_ramp_pairs
 from .plan_kinds import _plan_wave_kinds as _plan_wave_kinds
 from .presets import PRESETS as PRESETS
 from .presets import Difficulty as Difficulty

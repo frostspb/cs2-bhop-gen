@@ -9,6 +9,7 @@ from ..aabb import Aabb, Vec3
 from .params import TrajectoryParams
 
 if TYPE_CHECKING:  # ramps / secrets import this package, so the runtime import stays local
+    from ..ramp_pair import RampPair
     from ..ramps import SurfRamp
     from ..secrets import Secret
 
@@ -31,6 +32,7 @@ class Segment:
     turn: float
     is_ramp: bool = False
     is_ascent: bool = False
+    is_pair: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,11 +83,21 @@ class Trajectory:
     spawn_count: int = 1
     secrets: Tuple["Secret", ...] = ()
     finish_platform: int | None = None
+    ramp_pairs: Tuple[Tuple[int, "RampPair"], ...] = ()
 
     @property
     def ascents(self) -> Tuple[Ascent, ...]:
         """All tier ascents in order (tiers without an ascent are skipped)."""
         return tuple(tier.ascent for tier in self.tiers if tier.ascent is not None)
+
+    @property
+    def ramp_solids(self) -> Tuple[Tuple[int, "SurfRamp"], ...]:
+        """Every emitted wedge in ride order: singles plus both wedges of each pair."""
+        pair_wedges = tuple(
+            (index, wedge) for index, pair in self.ramp_pairs for wedge in pair.ramps
+        )
+
+        return self.ramps + pair_wedges
 
 
 class TrajectoryError(ValueError):

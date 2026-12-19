@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Tuple
 
-from bhop_gen.geometry.aabb import Aabb, overlap
+from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
 from bhop_gen.geometry.mesh import Box
 from bhop_gen.geometry.reachability import PUSH_EXIT_CLEARANCE_Z
 from bhop_gen.geometry.trajectory import Trajectory, unit_direction
@@ -220,20 +220,33 @@ def _secret_corridor_blocked(column: Aabb, trajectory: Trajectory) -> bool:
     return False
 
 
+def _pair_corridor_blocked(column: Aabb, trajectory: Trajectory) -> bool:
+    """True when ``column`` sits closer than ``params.clearance`` to a ramp pair
+    crossover corridor (the validator's own ``ramp_pair_crossover`` test)."""
+    clearance = trajectory.params.clearance
+    entry_speed = trajectory.params.ramp_entry_speed
+    return any(
+        min_clearance(pair.corridor_aabb(entry_speed), (column,)) < clearance
+        for _, pair in trajectory.ramp_pairs
+    )
+
+
 def _column_blocks_route(column: Aabb, trajectory: Trajectory) -> bool:
     """True when a support column obstructs a hop corridor or a push exit.
 
     Reuses the validator's own corridor sweep (:mod:`bhop_gen.geometry.reachability`)
     so a column is rejected exactly when the validator would flag the hop running
     through it (``corridor_blocked`` / ``push_corridor_blocked`` / the secret
-    ``secret_corridor_blocked``) or when it stands inside a push exit prism
-    (``push_exit_blocked``).  Columns are decorative solids, so one that would
+    ``secret_corridor_blocked``), when it stands inside a push exit prism
+    (``push_exit_blocked``) or when it violates the ramp-pair crossover
+    (``ramp_pair_crossover``).  Columns are decorative solids, so one that would
     block a route is simply not emitted.
     """
     return (
         _push_ascent_exit_blocked(column, trajectory)
         or _hop_corridor_blocked(column, trajectory)
         or _secret_corridor_blocked(column, trajectory)
+        or _pair_corridor_blocked(column, trajectory)
     )
 
 
@@ -246,7 +259,7 @@ def support_columns(
     platform is excluded so the column starts at its underside.
     """
     platforms = [platform.aabb for platform in trajectory.platforms]
-    other_solids: list[Aabb] = [ramp.aabb for _, ramp in trajectory.ramps]
+    other_solids: list[Aabb] = [ramp.aabb for _, ramp in trajectory.ramp_solids]
     other_solids.extend(
         ascent.shaft_aabb
         for ascent in trajectory.ascents

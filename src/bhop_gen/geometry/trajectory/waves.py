@@ -14,8 +14,9 @@ from ..ballistics import (
 )
 from .mathutil import ray_exit, unit_direction, wrap_angle
 from .model import Platform, Segment, Trajectory, TrajectoryError
+from .pair_hop import _pair_hop
 from .params import TrajectoryParams
-from .plan_kinds import _plan_wave_kinds
+from .plan_kinds import _plan_ramp_pairs, _plan_wave_kinds
 from .presets import (
     _fit_drop_to_gap,
     _landing_size,
@@ -45,15 +46,25 @@ class _Course:
     checkpoints: Tuple[int, ...]
     size: Vec3
     landing_size: Vec3
+    pair_segments: frozenset[int] = frozenset()
     chain: list[Platform] = field(default_factory=list)
     headings: list[float] = field(default_factory=list)
     segments: list[Segment] = field(default_factory=list)
     ramps: list[tuple[int, object]] = field(default_factory=list)
+    pairs: list[tuple[int, object]] = field(default_factory=list)
     ramp_entries: list[tuple[int, object, int]] = field(default_factory=list)
     platform_tiers: list[int] = field(default_factory=list)
     shafts: list[tuple[int, Aabb]] = field(default_factory=list)
     yaw_sign: int = 0
     yaw_run: int = 0
+
+    @property
+    def ramp_solids(self) -> list[tuple[int, object]]:
+        """Singles plus both wedges of every committed pair (clearance solids)."""
+        pair_wedges = [
+            (index, wedge) for index, pair in self.pairs for wedge in pair.ramps
+        ]
+        return list(self.ramps) + pair_wedges
 
 
 def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
@@ -156,7 +167,7 @@ def _ramp_candidate(course: _Course, spec, seg_index: int, prev: Platform,
         slope_deg=params.ramp_slope, heading=heading, side=1,
     )
     earlier_platforms = [p.aabb for p in course.chain[:-1]]
-    earlier_ramps = [placed.aabb for _, placed in course.ramps]
+    earlier_ramps = [placed.aabb for _, placed in course.ramp_solids]
     if overlap(ramp.aabb, prev.aabb):
         return None
     if earlier_platforms and min_clearance(ramp.aabb, earlier_platforms) < params.clearance:
@@ -190,13 +201,15 @@ def _ramp_candidate(course: _Course, spec, seg_index: int, prev: Platform,
 
 
 def _candidate_options(course: _Course, seg_index: int, spec, rides_ramp,
-                       heading: float, d, exit_dist: float, drop: float, gap: float):
+                       heading: float, d, exit_dist: float, drop: float, gap: float,
+                       is_pair: bool = False):
     """Candidate ramp, receiver options and effective gap for one hop, or None."""
     params = course.params
     prev = course.chain[-1]
     candidate_ramp = None
     if rides_ramp:
-        built = _ramp_candidate(course, spec, seg_index, prev, heading, d, exit_dist, drop)
+        builder = _pair_hop if is_pair else _ramp_candidate
+        built = builder(course, spec, seg_index, prev, heading, d, exit_dist, drop)
         if built is None:
             return None
         candidate_ramp, candidate_size, center = built
@@ -233,14 +246,23 @@ def _candidate_options(course: _Course, seg_index: int, spec, rides_ramp,
 
 
 def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ramp,
-                    rides_ramp, gap: float, drop: float, turn: float, heading: float) -> None:
+                    rides_ramp, gap: float, drop: float, turn: float, heading: float,
+                    is_pair: bool = False) -> None:
+    from ..ramp_pair import PAIR_CROSS_DROP  # ramp_pair imports ramps: keep this local
+
     candidate, shaft = chosen
+    committed_drop = drop + PAIR_CROSS_DROP if is_pair else drop
     course.chain.append(candidate)
     course.platform_tiers.append(spec.tier)
     course.segments.append(
-        Segment(seg_index, seg_index + 1, gap, drop, turn, rides_ramp, not spec.descent)
+        Segment(seg_index, seg_index + 1, gap, committed_drop, turn, rides_ramp,
+                not spec.descent, is_pair)
     )
-    if candidate_ramp is not None:
+    if is_pair:
+        course.pairs.append((seg_index, candidate_ramp))
+        for wedge in candidate_ramp.ramps:
+            course.ramp_entries.append((seg_index, wedge, spec.tier))
+    elif candidate_ramp is not None:
         course.ramps.append((seg_index, candidate_ramp))
         course.ramp_entries.append((seg_index, candidate_ramp, spec.tier))
     if shaft is not None:
@@ -261,6 +283,7 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
     rng = course.rng
     spec = course.specs[seg_index]
     rides_ramp = spec.descent and course.kinds[seg_index]
+    is_pair = rides_ramp and seg_index in course.pair_segments
     for _ in range(params.max_attempts):
         if spec.descent:
             hop = _descent_hop(rng, params, seg_index, rides_ramp, course.yaw_sign, course.yaw_run)
@@ -276,27 +299,29 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
         d = unit_direction(heading)
         exit_dist = ray_exit((prev.size[0] / 2, prev.size[1] / 2), d)
         built = _candidate_options(course, seg_index, spec, rides_ramp,
-                                   heading, d, exit_dist, drop, gap)
+                                   heading, d, exit_dist, drop, gap, is_pair=is_pair)
         if built is None:
             continue
         candidate_ramp, options, gap = built
         chosen = _choose_candidate(options, candidate_ramp, prev, spec.tier,
                                    course.chain, course.platform_tiers, course.ramp_entries,
-                                   course.ramps, course.shafts, params)
+                                   course.ramp_solids, course.shafts, params)
         if chosen is None:
             continue
         _commit_segment(course, seg_index, spec, chosen, candidate_ramp, rides_ramp,
-                        gap, drop, turn, heading)
+                        gap, drop, turn, heading, is_pair=is_pair)
         return True
     return False
 
 
 def _attempt_course(params: TrajectoryParams, rng: random.Random, specs: list, kinds: list,
                     start_size: Vec3, size: Vec3, landing_size: Vec3,
-                    total_segments: int, checkpoints: Tuple[int, ...]) -> _Course | None:
+                    total_segments: int, checkpoints: Tuple[int, ...],
+                    pair_segments: frozenset[int] = frozenset()) -> _Course | None:
     """One full chain attempt; None when a segment runs out of candidates."""
     course = _Course(params=params, rng=rng, specs=specs, kinds=kinds,
-                     checkpoints=checkpoints, size=size, landing_size=landing_size)
+                     checkpoints=checkpoints, size=size, landing_size=landing_size,
+                     pair_segments=pair_segments)
     course.chain.append(
         Platform(
             index=0, center=(0.0, 0.0, 0.0), size=start_size, heading=0.0,
@@ -335,10 +360,12 @@ def _generate_waves(
     plans = _plan_wave_tiers(total_segments, params, rng)
     specs, tier_segments = _flatten_tier_plan(plans, params)
     kinds, decks = _plan_wave_kinds(total_segments, params, specs, rng)
+    pair_segments = frozenset(_plan_ramp_pairs(kinds, specs, params))
     restarts = 0
     while True:
         course = _attempt_course(params, rng, specs, kinds, start_size, size,
-                                 landing_size, total_segments, checkpoints)
+                                 landing_size, total_segments, checkpoints,
+                                 pair_segments=pair_segments)
         if course is not None:
             break
         if restarts >= params.max_restarts:
@@ -347,4 +374,5 @@ def _generate_waves(
     return _assemble_waves(
         course.chain, course.segments, course.headings, course.ramps, course.shafts,
         plans, tier_segments, decks, checkpoints, spawn_count, restarts, params, rng,
+        pairs=course.pairs,
     )

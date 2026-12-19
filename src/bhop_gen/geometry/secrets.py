@@ -140,7 +140,7 @@ def _cross_tier_clear(
             continue
         if separation(candidate, platform.aabb)[2] < clearance_z + _CLEARANCE_EPS:
             return False
-    for segment, ramp in trajectory.ramps:
+    for segment, ramp in trajectory.ramp_solids:
         if segment_tier.get(segment) == source_tier:
             continue
         if not _xy_overlap(candidate, ramp.aabb):
@@ -160,7 +160,7 @@ def _secret_ok(
 ) -> bool:
     params = trajectory.params
     solids = [platform.aabb for platform in trajectory.platforms]
-    solids.extend(ramp.aabb for _, ramp in trajectory.ramps)
+    solids.extend(ramp.aabb for _, ramp in trajectory.ramp_solids)
     solids.extend(
         ascent.shaft_aabb
         for ascent in trajectory.ascents
@@ -174,7 +174,7 @@ def _secret_ok(
             continue
         if min_clearance(box, [platform.aabb]) < params.clearance:
             return False
-    for _, ramp in trajectory.ramps:
+    for _, ramp in trajectory.ramp_solids:
         if min_clearance(box, [ramp.aabb]) < params.clearance:
             return False
     if trajectory.tiers:
@@ -214,7 +214,7 @@ def _corridor_clear(
         for index, platform in enumerate(trajectory.platforms)
         if index != source_index
     ]
-    solids.extend(ramp.aabb for _, ramp in trajectory.ramps)
+    solids.extend(ramp.aabb for _, ramp in trajectory.ramp_solids)
     solids.extend(
         ascent.shaft_aabb
         for ascent in trajectory.ascents

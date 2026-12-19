@@ -1,0 +1,217 @@
+"""Integration tests for mirrored surf ramp pairs in the default wave generator.
+
+The feature is uncommitted work in the working tree: ``geometry/ramp_pair.py``
+(:class:`RampPair`), ``geometry/trajectory/plan_kinds.py::_plan_ramp_pairs`` and
+``geometry/trajectory/pair_hop.py``.  These tests pin the pair planning rules,
+the byte-identity of a pair-less trajectory against the pre-feature chain, the
+cleanliness of the trajectories that *do* contain a pair and the extra world
+meshes every pair adds to :func:`bhop_gen.layouts.trajectory_map`.
+"""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
+from bhop_gen.geometry.reachability import check_trajectory
+from bhop_gen.geometry.trajectory import (
+    Difficulty,
+    TrajectoryError,
+    TrajectoryParams,
+    _draw_spawn_count,
+    _flatten_tier_plan,
+    _plan_checkpoints,
+    _plan_ramp_pairs,
+    _plan_wave_kinds,
+    _plan_wave_tiers,
+    generate,
+)
+from bhop_gen.geometry.trajectory import waves as _waves
+from bhop_gen.layouts import (
+    architecture_boxes,
+    push_pad_boxes,
+    room_supports,
+    support_columns,
+    teleport_volumes,
+    trajectory_map,
+    zone_boxes,
+)
+
+PRESETS = (Difficulty.EASY, Difficulty.MEDIUM, Difficulty.HARD)
+
+
+def _planned_plan(params: TrajectoryParams) -> tuple[tuple[bool, ...], tuple[object, ...]]:
+    """Replay the wave plan exactly as ``waves._generate_waves`` builds it.
+
+    ``_plan_ramp_pairs`` takes the planned kinds and per-segment specs; the RNG
+    draw order (spawn count, checkpoints, tier plan, wave kinds) matches
+    ``generate`` so the pair positions are the ones the real generator sees.
+    """
+    rng = random.Random(params.seed)
+    _draw_spawn_count(params, rng)
+    _plan_checkpoints(params, rng)
+    total = params.count - 1
+    plans = _plan_wave_tiers(total, params, rng)
+    specs, _ = _flatten_tier_plan(plans, params)
+    kinds, _ = _plan_wave_kinds(total, params, specs, rng)
+    return kinds, specs
+
+
+def _pair_seeds(preset: Difficulty, count: int, wanted: int, max_seed: int = 40) -> list[int]:
+    """First ``wanted`` seeds of ``preset``/``count`` that plan at least one pair."""
+    seeds: list[int] = []
+    for seed in range(max_seed):
+        params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+        kinds, specs = _planned_plan(params)
+        if _plan_ramp_pairs(kinds, specs, params):
+            seeds.append(seed)
+            if len(seeds) >= wanted:
+                break
+    return seeds
+
+
+def test_plan_ramp_pairs_statistics_and_rules() -> None:
+    pairs_total = 0
+    ramp_positions = 0
+    for seed in range(200):
+        params = TrajectoryParams.for_preset("medium", count=40, seed=seed)
+        kinds, specs = _planned_plan(params)
+        planned = _plan_ramp_pairs(kinds, specs, params)
+        assert planned == _plan_ramp_pairs(kinds, specs, params)  # deterministic
+
+        assert 0 not in planned  # segment 0 is the flat warm-up hop
+        for pos in planned:
+            assert kinds[pos], f"seed {seed}: pair on a flat position {pos}"
+            assert specs[pos].descent, f"seed {seed}: pair on an ascent position {pos}"
+        for earlier, later in zip(planned, planned[1:]):
+            assert later != earlier + 1, f"seed {seed}: consecutive pairs at {earlier}/{later}"
+
+        pairs_total += len(planned)
+        ramp_positions += sum(1 for kind in kinds if kind)
+
+    share = pairs_total / ramp_positions
+    assert 0.08 < share < 0.22, f"pair share {share:.3f} outside (0.08, 0.22)"
+
+
+def test_plan_ramp_pairs_empty_when_ramps_off() -> None:
+    for seed in range(5):
+        params = TrajectoryParams.for_preset("medium", count=40, seed=seed, ramp_every=0)
+        kinds, specs = _planned_plan(params)
+        assert not any(kinds)
+        assert _plan_ramp_pairs(kinds, specs, params) == ()
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_no_pair_seeds_match_pre_feature_chain(preset: Difficulty, monkeypatch: pytest.MonkeyPatch) -> None:
+    count = 30
+    checked = 0
+    for seed in range(40):
+        params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+        kinds, specs = _planned_plan(params)
+        if _plan_ramp_pairs(kinds, specs, params):
+            continue  # a pair changes the chain by design; keep it out of this test
+        base = generate(params)
+        assert base.ramp_pairs == ()
+        with monkeypatch.context() as patch:
+            patch.setattr(_waves, "_plan_ramp_pairs", lambda *_args, **_kwargs: ())
+            patched = generate(params)
+        assert patched.ramp_pairs == ()
+        assert patched.platforms == base.platforms
+        assert patched.segments == base.segments
+        assert patched.ramps == base.ramps
+        checked += 1
+
+    assert checked >= 4, f"{preset.value}: only {checked} pair-less seeds found"
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_pair_seeds_are_clean(preset: Difficulty) -> None:
+    count = 35
+    seeds = _pair_seeds(preset, count, 3)
+    assert len(seeds) >= 3, f"{preset.value}: only {len(seeds)} pair seeds found"
+
+    for seed in seeds:
+        params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+        traj = generate(params)
+        assert traj.ramp_pairs, f"{preset.value}/{seed}: expected a planned pair"
+
+        for index, pair in traj.ramp_pairs:
+            segment = traj.segments[index]
+            assert segment.is_ramp and segment.is_pair
+            departure = traj.platforms[segment.start]
+            landing = traj.platforms[segment.end]
+            assert landing.index == segment.end
+            # The committed drop includes PAIR_CROSS_DROP, so the landing top is
+            # the departure top minus segment.drop.
+            assert landing.center[2] == pytest.approx(departure.center[2] - segment.drop)
+
+            ignored = {segment.start, segment.end}
+            for wedge in pair.ramps:
+                for platform in traj.platforms:
+                    if platform.index in ignored:
+                        continue
+                    assert min_clearance(wedge.aabb, [platform.aabb]) >= params.clearance, (
+                        f"{preset.value}/{seed}: wedge clips platform {platform.index}"
+                    )
+            assert not overlap(pair.first.aabb, pair.second.aabb)
+
+        report = check_trajectory(traj, preset=preset)
+        assert not report.violations, [v.code for v in report.violations]
+
+
+def test_generation_never_raises_smoke() -> None:
+    for preset in PRESETS:
+        for count in (20, 40):
+            for seed in range(41):
+                params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+                try:
+                    generate(params)
+                except TrajectoryError as exc:
+                    pytest.fail(
+                        f"TrajectoryError: preset={preset.value} count={count} seed={seed}: {exc}"
+                    )
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_trajectory_map_emits_two_extra_meshes_per_pair(preset: Difficulty) -> None:
+    count = 35
+    seeds = _pair_seeds(preset, count, 1)
+    assert seeds, f"{preset.value}: no pair seed found"
+    params = TrajectoryParams.for_preset(preset, count=count, seed=seeds[0])
+    traj = generate(params)
+    assert traj.ramp_pairs
+
+    document = trajectory_map(traj)
+    # Same formula as tests/test_stage32b.py::_assert_map_invariants: each mirrored
+    # pair is emitted as two separate world meshes, not as one cameo-ramp solid.
+    expected = (
+        len(traj.platforms)
+        + len(traj.ramps)
+        + 2 * len(traj.ramp_pairs)
+        + len(architecture_boxes(traj))
+        + len(zone_boxes(traj))
+        + len(room_supports(traj))
+        + len(push_pad_boxes(traj))
+    )
+    assert len(document.world_meshes()) == expected
+
+    # Both wedges of every pair are solids for the teleport and architecture
+    # builders: no catcher slab and no support column may overlap them.
+    pair_wedges = [wedge.aabb for _, pair in traj.ramp_pairs for wedge in pair.ramps]
+    solids = [ramp.aabb for _, ramp in traj.ramp_solids]
+    assert all(wedge in solids for wedge in pair_wedges)
+
+    for volume in teleport_volumes(traj):
+        for box in volume.boxes:
+            slab = Aabb.from_center_size(box.center, box.size)
+            for wedge in pair_wedges:
+                assert not overlap(slab, wedge)
+
+    architecture = architecture_boxes(traj)
+    if architecture:
+        base_top = architecture[0].center[2] + architecture[0].size[2] / 2.0
+        for _, column in support_columns(traj, base_top):
+            for wedge in pair_wedges:
+                assert not overlap(Aabb.from_box(column), wedge)

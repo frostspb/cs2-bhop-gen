@@ -125,7 +125,7 @@ def _tier_bounds(trajectory: Trajectory) -> list[Tuple[Tier, Aabb]]:
         segment_set = set(tier.segments)
         tier_boxes = [trajectory.platforms[index].aabb for index in tier.platforms]
         tier_boxes.extend(
-            ramp.aabb for segment, ramp in trajectory.ramps if segment in segment_set
+            ramp.aabb for segment, ramp in trajectory.ramp_solids if segment in segment_set
         )
         if not tier_boxes or not tier.platforms:
             raise ValueError(f"tier {tier.index} has no platforms")
@@ -280,7 +280,7 @@ def teleport_volumes(trajectory: Trajectory) -> Tuple[TeleportVolume, ...]:
     if not trajectory.platforms:
         raise ValueError("trajectory must contain at least one platform")
     solids: list[Aabb] = [platform.aabb for platform in trajectory.platforms]
-    solids.extend(ramp.aabb for _, ramp in trajectory.ramps)
+    solids.extend(ramp.aabb for _, ramp in trajectory.ramp_solids)
     solids.extend(secret.box for secret in trajectory.secrets)
     solids.extend(
         ascent.shaft_aabb

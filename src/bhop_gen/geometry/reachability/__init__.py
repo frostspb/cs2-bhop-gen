@@ -91,7 +91,9 @@ from .catcher import _safety_trigger as _safety_trigger
 from .catcher import _secret_zones as _secret_zones
 from .catcher import _teleport_volumes as _teleport_volumes
 from .check import check_trajectory as check_trajectory
+from .check_pairs import _check_ramp_pairs as _check_ramp_pairs
 from .check_ramps import _check_ramp_landings as _check_ramp_landings
+from .check_ramps import _edge_margin as _edge_margin
 from .constants import _EPS as _EPS
 from .constants import CATCHER_SAMPLES as CATCHER_SAMPLES
 from .constants import DESTINATION_HEIGHT_MAX as DESTINATION_HEIGHT_MAX

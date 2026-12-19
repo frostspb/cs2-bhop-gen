@@ -229,7 +229,7 @@ def test_push_ascent_reserves_shaft(preset: Difficulty) -> None:
 
             for platform in traj.platforms:
                 assert not overlap(shaft, platform.aabb)
-            for _, ramp in traj.ramps:
+            for _, ramp in traj.ramp_solids:
                 assert not overlap(shaft, ramp.aabb)
                 assert not overlap(prism, ramp.aabb)
             for other in shafts[:-1]:
@@ -291,7 +291,13 @@ def test_deck_seam_and_yaw_rule_carry_across_ascent(preset: Difficulty, ascent: 
         params = _wave_params(preset, ascent, seed, count=31)
         traj = generate(params)
         kinds = [segment.is_ramp for segment in traj.segments]
-        assert [index for index, _ in traj.ramps] == [i for i, k in enumerate(kinds) if k]
+        ramp_indices = [i for i, k in enumerate(kinds) if k]
+        single_ramps = {index for index, _ in traj.ramps}
+        pair_ramps = {index for index, _ in traj.ramp_pairs}
+        # Mirrored pairs live in ramp_pairs, so singles plus pair indices must
+        # together cover exactly the planned ramp segments.
+        assert sorted(single_ramps | pair_ramps) == ramp_indices
+        assert not (single_ramps & pair_ramps)
         assert not any(a and b for a, b in zip(kinds, kinds[1:]))
 
         flat_run = 0
@@ -438,7 +444,7 @@ def test_bounds_and_trajectory_map_smoke() -> None:
     traj = generate(params)
     for platform in traj.platforms:
         assert traj.bounds.contains(platform.aabb)
-    for _, ramp in traj.ramps:
+    for _, ramp in traj.ramp_solids:
         assert traj.bounds.contains(ramp.aabb)
     for ascent in traj.ascents:
         if ascent.shaft_aabb is not None:
@@ -446,7 +452,7 @@ def test_bounds_and_trajectory_map_smoke() -> None:
     expected = traj.platforms[0].aabb
     for platform in traj.platforms[1:]:
         expected = expected.union(platform.aabb)
-    for _, ramp in traj.ramps:
+    for _, ramp in traj.ramp_solids:
         expected = expected.union(ramp.aabb)
     for ascent in traj.ascents:
         if ascent.shaft_aabb is not None:
@@ -457,6 +463,8 @@ def test_bounds_and_trajectory_map_smoke() -> None:
     expected_meshes = (
         len(traj.platforms)
         + len(traj.ramps)
+        # Each mirrored surf ramp pair is emitted as two separate world meshes.
+        + 2 * len(traj.ramp_pairs)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

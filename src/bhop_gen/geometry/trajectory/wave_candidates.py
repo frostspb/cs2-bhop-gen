@@ -245,6 +245,7 @@ def _assemble_waves(
     restarts,
     params: TrajectoryParams,
     rng: random.Random,
+    pairs=(),
 ) -> Trajectory:
     """Wrap the accepted chain into a :class:`Trajectory` (platform headings, tiers, secrets)."""
     last = len(chain) - 1
@@ -275,6 +276,8 @@ def _assemble_waves(
         bounds = bounds.union(platform.aabb)
     for _, ramp in ramps:
         bounds = bounds.union(ramp.aabb)
+    for _, pair in pairs:
+        bounds = bounds.union(pair.aabb)
     for _, shaft in shafts:
         bounds = bounds.union(shaft)
     return _finalize(
@@ -289,6 +292,7 @@ def _assemble_waves(
             tuple(tiers),
             checkpoints,
             spawn_count,
+            ramp_pairs=tuple(pairs),
         ),
         rng,
     )

@@ -324,6 +324,9 @@ def trajectory_map(
         )
     for _, ramp in trajectory.ramps:
         document.ramp(ramp, preset.ramp)
+    for _, pair in trajectory.ramp_pairs:
+        for wedge in pair.ramps:
+            document.ramp(wedge, preset.ramp)
 
     volumes = teleport_volumes(trajectory)
     architecture = architecture_boxes(trajectory)

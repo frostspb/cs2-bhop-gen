@@ -121,12 +121,20 @@ def _ramp_neighbour_ok(ramp_aabb: Aabb, slab: Aabb) -> bool:
 
 
 def _ridge_end_distance(
-    prev: "Platform", ramp: "SurfRamp", params: TrajectoryParams
+    prev: "Platform",
+    ramp: "SurfRamp",
+    params: TrajectoryParams,
+    length: float | None = None,
 ) -> float:
-    """Distance along the travel direction from ``prev`` centre to the wedge far end."""
+    """Distance along the travel direction from ``prev`` centre to the wedge far end.
+
+    ``length`` overrides ``params.ramp_length`` for a ramp pair, whose far end is
+    one ``pair_length`` past the entry edge.
+    """
     d = unit_direction(ramp.heading)
     exit_dist = ray_exit((prev.size[0] / 2, prev.size[1] / 2), d)
-    return exit_dist + params.ramp_entry_offset + params.ramp_length
+    span = params.ramp_length if length is None else length
+    return exit_dist + params.ramp_entry_offset + span
 
 
 def _landing_shift(
@@ -135,6 +143,7 @@ def _landing_shift(
     landing: Vec3,
     landing_half: Vec2,
     params: TrajectoryParams,
+    length: float | None = None,
 ) -> float:
     """Forward offset of the landing slab centre past the ballistic landing point.
 
@@ -145,10 +154,11 @@ def _landing_shift(
     ``wedge_end + RAMP_EDGE_CLEARANCE``; the ramp drop is clamped by
     :func:`_min_ramp_drop` so the landing point keeps its margin.  ``landing_half``
     is the slab's XY half size: a rotated direction sees the slab's leading
-    *corner*, not its centre.
+    *corner*, not its centre.  ``length`` is the ridge span past the entry edge
+    (defaults to ``params.ramp_length``; a pair passes ``pair_length``).
     """
     d = unit_direction(ramp.heading)
-    end = _ridge_end_distance(prev, ramp, params)
+    end = _ridge_end_distance(prev, ramp, params, length)
     along = (landing[0] - prev.center[0]) * d[0] + (landing[1] - prev.center[1]) * d[1]
     support = abs(d[0]) * landing_half[0] + abs(d[1]) * landing_half[1]
     landing_exit = ray_exit(landing_half, d)

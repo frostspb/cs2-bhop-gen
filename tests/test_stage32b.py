@@ -256,7 +256,7 @@ def test_vertical_push_ascent_invariants_50_seeds() -> None:
                     # *before* this ascent (later tiers are not re-checked).
                     for platform in traj.platforms[: entry.index + 1]:
                         assert not overlap(prism, platform.aabb)
-                    for segment, ramp in traj.ramps:
+                    for segment, ramp in traj.ramp_solids:
                         if segment >= ascent.entry_segment:
                             continue
                         assert not overlap(prism, ramp.aabb)
@@ -367,7 +367,7 @@ def test_checkpoints_enlarge_small_platforms_and_keep_clearance_and_landing_rule
     assert traj.platforms[0].center[2] == 0.0
     # Widened landing after a surf ramp still holds (max of both rules).
     landing = params.platform_size[0] * params.landing_scale
-    ramp_landings = {segment + 1 for segment, _ in traj.ramps}
+    ramp_landings = {segment + 1 for segment, _ in traj.ramp_solids}
     assert ramp_landings
     for index in ramp_landings:
         platform = traj.platforms[index]
@@ -381,7 +381,7 @@ def test_checkpoints_enlarge_small_platforms_and_keep_clearance_and_landing_rule
             other = traj.platforms[j]
             assert not overlap(platform.aabb, other.aabb)
             assert min_clearance(platform.aabb, [other.aabb]) >= params.clearance
-    for segment, ramp in traj.ramps:
+    for segment, ramp in traj.ramp_solids:
         for index, platform in enumerate(traj.platforms):
             assert not overlap(ramp.aabb, platform.aabb)
             if index not in (segment, segment + 1):
@@ -459,13 +459,15 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     expected_meshes = (
         len(platforms)
         + len(traj.ramps)
+        # Each mirrored surf ramp pair is emitted as two separate world meshes.
+        + 2 * len(traj.ramp_pairs)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))
         + len(push_pad_boxes(traj))
     )
     assert len(document.world_meshes()) == expected_meshes
-    solids = [platform.aabb for platform in platforms] + [ramp.aabb for _, ramp in traj.ramps]
+    solids = [platform.aabb for platform in platforms] + [ramp.aabb for _, ramp in traj.ramp_solids]
 
     push_entities = document.entities("trigger_push")
     push_shafts = [ascent.shaft_aabb for ascent in traj.ascents if ascent.kind == "push" and ascent.shaft_aabb is not None]
@@ -599,7 +601,7 @@ def test_per_tier_teleport_volume_geometry_and_wiring() -> None:
         tier = traj.tiers[volume.tier_index]
         segment_set = set(tier.segments)
         boxes = [traj.platforms[i].aabb for i in tier.platforms] + [
-            ramp.aabb for segment, ramp in traj.ramps if segment in segment_set
+            ramp.aabb for segment, ramp in traj.ramp_solids if segment in segment_set
         ]
         bounds = boxes[0]
         for box in boxes[1:]:

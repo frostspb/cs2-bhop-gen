@@ -23,6 +23,7 @@ from ..trajectory import (
     unit_direction,
 )
 from .catcher import _check_catcher
+from .check_pairs import _check_ramp_pairs
 from .check_ramps import _check_ramp_landings
 from .constants import _EPS
 from .destinations import _check_destinations
@@ -58,6 +59,7 @@ def check_trajectory(
     platform_boxes = [platform.aabb for platform in platforms]
     extra_boxes = _extra_obstacles(trajectory)
     ramp_segments = {index for index, _ in trajectory.ramps}
+    ramp_segments.update(index for index, _ in trajectory.ramp_pairs)
     push_segments = _push_segments(trajectory)
 
     _check_hops(
@@ -72,6 +74,7 @@ def check_trajectory(
         extra_boxes,
     )
     _check_ramp_landings(trajectory, segments, platforms, violations, edges)
+    _check_ramp_pairs(trajectory, segments, platforms, violations, edges)
     _check_push_arcs(trajectory, segments, platforms, extra_boxes, violations, edges)
     volumes, finish, target_node, secret_destinations, zones, tier_platforms = build_route(
         trajectory, platforms, entry_speed, platform_boxes, extra_boxes, violations, edges

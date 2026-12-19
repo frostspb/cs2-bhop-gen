@@ -34,6 +34,32 @@ def _plan_wave_kinds(
     return tuple(kinds), decks
 
 
+def _plan_ramp_pairs(
+    kinds: tuple[bool, ...],
+    specs: tuple[_SegSpec, ...],
+    params: TrajectoryParams,
+) -> tuple[int, ...]:
+    """Ramp segments planned as mirrored pairs (rare variant, own RNG stream).
+
+    Pairs are drawn from ``random.Random(f"ramp-pair:{seed}")`` so a trajectory
+    without pairs keeps the platform hashes of the plain wave stream.  A pair
+    never takes segment 0 (the flat warm-up hop), an ascent or a second
+    consecutive position.
+    """
+    from ..ramp_pair import PAIR_PROB  # ramp_pair imports ramps: keep this local
+
+    rng = random.Random(f"ramp-pair:{params.seed}")
+    planned: list[int] = []
+    for pos, kind in enumerate(kinds):
+        if not kind or pos == 0 or not specs[pos].descent:
+            continue
+        if planned and planned[-1] == pos - 1:
+            continue  # never two pairs back to back
+        if rng.random() < PAIR_PROB:
+            planned.append(pos)
+    return tuple(planned)
+
+
 def _plan_wave_decks(total: int, rng: random.Random) -> tuple[tuple[int, ...], ...]:
     """Draw deck lengths from ``rng`` up front and group segment indices per deck."""
     decks: list[tuple[int, ...]] = []

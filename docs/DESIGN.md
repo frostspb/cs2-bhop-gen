@@ -26,6 +26,17 @@ Direction approved 2026-12-19; each item via Approval Gate.
    `+exec bhop`. Check both classnames against `csgo.fgd` / `base.fgd` before use
    (no `.vmap` sample yet).
 
+## Known defects (pre-existing, not caused by the generator features)
+
+- **Push-ascent routes on rare seeds.** A 200-seed sweep per preset (2026-12-20, with and
+  without ramp pairs, same rate) shows the wave generator accepting chains its own
+  validator rejects: `push_exit_blocked` / `push_corridor_blocked` on ~1-3% of seeds
+  (none on easy), and on hard with `count 60` also `softlock`, `finish_unreachable`,
+  `corridor_blocked` plus `TrajectoryError` ("no valid chain after 16 restarts") on ~3/200
+  seeds. The placement rules do not see a later platform over an earlier push exit prism.
+  Fix direction: reject candidates inside the exit prisms of earlier shafts at placement
+  time; add a zero-violation property sweep to the suite.
+
 ## Generator (small)
 
 - Length presets (former Stage 3.1 remainder: short / medium / long courses).
