@@ -60,6 +60,7 @@ from .helpers import (
     template_text,
     wedge_text,
 )
+from .multiplayer import add_multiplayer_cvars
 
 
 class MapDocument:
@@ -337,6 +338,10 @@ class MapDocument:
             rebuilt.extend(push_attrs)
         properties.attrs = rebuilt
         return self._attach(entity)
+
+    def multiplayer_cvars(self, origin: Vec3 = (0.0, 0.0, 0.0)) -> Element:
+        """Attach the bhop cvar chain (see :mod:`bhop_gen.kv3.schema.multiplayer`)."""
+        return add_multiplayer_cvars(self, origin)
 
     # -- metadata / output ---------------------------------------------------
     def refresh_asset_metadata(self) -> None:

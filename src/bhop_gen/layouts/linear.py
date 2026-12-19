@@ -96,6 +96,7 @@ def linear_map(
     gap: float = 128.0,
     theme: ThemePreset | str | None = None,
     time: TimePreset | str = DEFAULT_TIME,
+    cvars: bool = True,
 ) -> MapDocument:
     """``count`` platforms in a row along +X, tops at Z = 0, with a fell-off teleport.
 
@@ -149,4 +150,6 @@ def linear_map(
         ),
         "tp_startB",
     )
+    if cvars:
+        document.multiplayer_cvars()
     return document

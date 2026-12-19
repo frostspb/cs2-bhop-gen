@@ -98,6 +98,7 @@ def build_document(
     secrets: str | None = None,
     theme: str | None = None,
     time: str = DEFAULT_TIME,
+    cvars: bool = True,
 ) -> MapDocument:
     """Pick the layout: the plain linear row only for the default seed without ramps.
 
@@ -109,7 +110,8 @@ def build_document(
     ``secrets="off"`` disables the hidden side platforms (``secrets_count=0``).
     ``theme`` is a theme name, ``"random"`` (deterministic from ``seed``) or
     ``None`` for the default theme.  ``time`` is ``"day"`` (theme light) or
-    ``"night"`` (night sky + cold light preset).
+    ``"night"`` (night sky + cold light preset).  ``cvars=False`` leaves out the
+    bhop cvar chain.
     """
     time_preset = get_time(time)
     trajectory = build_trajectory(
@@ -117,8 +119,8 @@ def build_document(
     )
     preset_theme = resolve_theme(theme, seed)
     if trajectory is None:
-        return linear_map(count, theme=preset_theme, time=time_preset)
-    return trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed)
+        return linear_map(count, theme=preset_theme, time=time_preset, cvars=cvars)
+    return trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed, cvars=cvars)
 
 
 def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
@@ -164,6 +166,12 @@ def _add_layout_arguments(parser: argparse.ArgumentParser) -> None:
         choices=TIME_NAMES,
         default=DEFAULT_TIME,
         help=f"time of day: {TIME_DAY} (theme light) or night (default: {DEFAULT_TIME})",
+    )
+    parser.add_argument(
+        "--no-cvars",
+        dest="cvars",
+        action="store_false",
+        help="leave out the bhop server cvars (logic_auto + point_servercommand)",
     )
     parser.add_argument(
         "--no-validate",
@@ -237,6 +245,7 @@ def _generate(
     theme: str | None = None,
     validate: bool = True,
     time: str = DEFAULT_TIME,
+    cvars: bool = True,
 ) -> None:
     """Write ``vmap``; a blocking reachability violation aborts before any write."""
     time_preset = get_time(time)
@@ -255,9 +264,9 @@ def _generate(
                 f"reachability: {len(report.violations)} violation(s), no .vmap written"
             )
     document = (
-        linear_map(count, theme=preset_theme, time=time_preset)
+        linear_map(count, theme=preset_theme, time=time_preset, cvars=cvars)
         if trajectory is None
-        else trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed)
+        else trajectory_map(trajectory, preset_theme, time=time_preset, seed=seed, cvars=cvars)
     )
     text = document.dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
@@ -327,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
                 getattr(args, "theme", DEFAULT_THEME),
                 validate=_validation_enabled(args),
                 time=getattr(args, "time", DEFAULT_TIME),
+                cvars=getattr(args, "cvars", True),
             )
         if args.command in ("compile", "all", "lab"):
             result = _compile(vmap, cs2_root)

@@ -80,3 +80,11 @@ from .helpers import entity_classname as entity_classname
 from .helpers import format_vec3 as format_vec3
 from .helpers import template_text as template_text
 from .helpers import wedge_text as wedge_text
+from .multiplayer import BHOP_CVARS as BHOP_CVARS
+from .multiplayer import CONNECTION_DELAY as CONNECTION_DELAY
+from .multiplayer import CONNECTION_FIRST_DELAY as CONNECTION_FIRST_DELAY
+from .multiplayer import LOGIC_AUTO_CLASSNAME as LOGIC_AUTO_CLASSNAME
+from .multiplayer import LOGIC_AUTO_SPAWNFLAGS as LOGIC_AUTO_SPAWNFLAGS
+from .multiplayer import SERVER_COMMAND_CLASSNAME as SERVER_COMMAND_CLASSNAME
+from .multiplayer import SERVER_COMMAND_TARGETNAME as SERVER_COMMAND_TARGETNAME
+from .multiplayer import add_multiplayer_cvars as add_multiplayer_cvars

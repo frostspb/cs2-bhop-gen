@@ -298,11 +298,12 @@ def trajectory_map(
     theme: ThemePreset | str | None = None,
     time: TimePreset | str = DEFAULT_TIME,
     seed: int = 0,
+    cvars: bool = True,
 ) -> MapDocument:
     """Map for ``trajectory``: platforms, ramps, support structures, spawns, per-tier teleports and pushes.
 
     ``seed`` only selects the base-slab material variant (``theme.ground``); the
-    geometry never depends on it.
+    geometry never depends on it.  ``cvars`` attaches the bhop cvar chain.
     """
     if not trajectory.platforms:
         raise ValueError("trajectory must contain at least one platform")
@@ -361,5 +362,7 @@ def trajectory_map(
     for box in push_pad_boxes(trajectory):
         document.platform(box, preset.push)
 
+    if cvars:
+        document.multiplayer_cvars()
     return document
     return document

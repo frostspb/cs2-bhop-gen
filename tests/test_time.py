@@ -165,21 +165,23 @@ def test_day_is_template_and_theme_values() -> None:
 def test_day_output_matches_pre_stage_3_4_anchor() -> None:
     """Masked day dumps are byte-identical to the output before Stage 3.4."""
     anchors = [
-        ("linear_default", build_document(5, 0, 0), "c7ee8e1e6e7436e7d7e1a306e304f02907d43973368dc3f3d51216337dcbbcb0"),
+        ("linear_default", build_document(5, 0, 0), "a4a00278236629c074a966cf4170d636fc91ff74448e56d07afd81ce4945f4d6"),
+        # All four anchors re-pinned 2026-12-20 for the bhop cvar chain: every map
+        # now carries logic_auto + point_servercommand (7 OnMapSpawn links).
         # traj_default re-anchored 2026-12-19 (safety trigger spans the whole base
         # slab) and again the same day for the push lab port: push zones are now
         # 64 u tall, spawnflags 4225, triggeronstarttouch 1, speed * 1.10; and 2026-12-20
         # for the ground slot: the base slab takes a per-seed theme variant.
-        ("traj_default", build_document(12, 1, 4), "aa12389bcd285461b5c697175d82478626c1e98a4f660fc8c4c5d8586f80d823"),
+        ("traj_default", build_document(12, 1, 4), "1046ec8cc60edc309d91664709d1c8294a57660444bfde572c2b1d798f1d696e"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),
-            "0e892090693e587704c8619f866e9ff327a68c5755841e6a1750521f8208f8f9",
+            "097f59d3d4e628903e3f3cad9aff0b3fbe73a29521a5e0abbe1a1d26f9cfba98",
         ),
         (
             "linear_greybox",
             build_document(5, 0, 0, theme="greybox_dev"),
-            "35e0980cda53d43cfae29b815d64fa61010cf63bb5d6baa3a2a24b260c697dce",
+            "feb1d7cdb41365e46f25697f1d82afddbf1a4602548faf0506fd21302cdbfc04",
         ),
     ]
     for name, document, expected in anchors:
@@ -202,6 +204,7 @@ def test_night_entities_only_use_template_keys() -> None:
         _properties(entity).get("classname") for entity in document.entities()
     }
     assert "light_rect" not in classnames and "light_omni2" not in classnames
+    # logic_auto + point_servercommand: the bhop cvar chain (2026-12-20).
     assert classnames == {
         "env_sky",
         "info_player_terrorist",
@@ -209,6 +212,8 @@ def test_night_entities_only_use_template_keys() -> None:
         "light_environment",
         "trigger_push",
         "trigger_teleport",
+        "logic_auto",
+        "point_servercommand",
     }
 
 
