@@ -29,12 +29,16 @@ max-branches = 12
 max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
-# Legacy modules pending their own split (see PLAN.md): complexity is waived
-# until then. Every other module must satisfy PLR0912 / PLR0915; the set is
-# pinned by tests/test_code_health.py.
-"src/bhop_gen/geometry/trajectory.py" = ["PLR0912", "PLR0915"]
-"src/bhop_gen/geometry/reachability.py" = ["PLR0912", "PLR0915"]
+# Pass 2 of the module split (see PLAN.md): functions in these files still exceed
+# the complexity limits and are waived by file until they are decomposed one by
+# one (behaviour is pinned by tests and golden hashes). The set is pinned by
+# tests/test_code_health.py (COMPLEXITY_ONLY).
 "src/bhop_gen/geometry/ramps.py" = ["PLR0912", "PLR0915"]
-"src/bhop_gen/kv3/schema.py" = ["PLR0912", "PLR0915"]
+"src/bhop_gen/geometry/reachability/destinations.py" = ["PLR0912", "PLR0915"]
+"src/bhop_gen/geometry/reachability/rules.py" = ["PLR0912"]
+"src/bhop_gen/geometry/trajectory/generate.py" = ["PLR0912", "PLR0915"]
+"src/bhop_gen/geometry/trajectory/plan.py" = ["PLR0912", "PLR0915"]
+"src/bhop_gen/geometry/trajectory/wave_candidates.py" = ["PLR0912"]
+"src/bhop_gen/geometry/trajectory/waves.py" = ["PLR0912", "PLR0915"]
 # Tests arrange long fixtures; complexity limits target production code.
 "tests/*" = ["PLR0912", "PLR0915", "E501"]

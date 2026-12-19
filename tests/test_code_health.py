@@ -1,9 +1,8 @@
 """Code-health guard: no source module may outgrow the hard line cap.
 
 The cap keeps modules reviewable and forces a split before a file accretes
-into a second 2000-line god-module. ``ALLOWLIST`` is temporary: every entry
-must still be over the cap when the test runs, so a split that forgot to drop
-its entry fails here instead of silently keeping the exemption alive.
+into a second 2000-line god-module. Complexity waivers live in
+``COMPLEXITY_ONLY`` and must match ``ruff`` exactly.
 """
 
 from __future__ import annotations
@@ -18,18 +17,21 @@ PYPROJECT = PROJECT_ROOT / "pyproject.toml"
 #: Hard cap (AGENTS.md: files < 350 lines, hard cap 450).
 MAX_LINES = 450
 
-#: Modules pending their own split (PLAN.md "Tech debt"), relative to SOURCE_ROOT.
-ALLOWLIST = frozenset(
+#: Under the line cap but still over the complexity limits, relative to
+#: SOURCE_ROOT.  ``ramps.py``: ``wedge_mesh`` (matrix algebra guarded by golden
+#: hashes).  The rest: pass 2 of the module split (PLAN.md) - functions still to
+#: be decomposed one by one.
+COMPLEXITY_ONLY = frozenset(
     {
-        "geometry/trajectory.py",
-        "geometry/reachability.py",
-        "kv3/schema.py",
+        "geometry/ramps.py",
+        "geometry/reachability/destinations.py",
+        "geometry/reachability/rules.py",
+        "geometry/trajectory/generate.py",
+        "geometry/trajectory/plan.py",
+        "geometry/trajectory/wave_candidates.py",
+        "geometry/trajectory/waves.py",
     }
 )
-
-#: Under the line cap but still over the complexity limits (wedge_mesh: one
-#: block of matrix algebra guarded by golden hashes). Tracked in PLAN.md.
-COMPLEXITY_ONLY = frozenset({"geometry/ramps.py"})
 
 
 def _source_modules() -> dict[str, int]:
@@ -43,28 +45,11 @@ def test_every_module_fits_the_line_cap() -> None:
     oversized = {
         name: lines for name, lines in _source_modules().items() if lines > MAX_LINES
     }
-    assert oversized.keys() <= ALLOWLIST, (
-        f"modules over {MAX_LINES} lines must be split (or added to ALLOWLIST in "
-        f"tests/test_code_health.py and to PLAN.md): {oversized}"
-    )
-
-
-def test_allowlist_entries_are_still_oversized() -> None:
-    modules = _source_modules()
-    stale = sorted(
-        name
-        for name, lines in modules.items()
-        if name in ALLOWLIST and lines <= MAX_LINES
-    )
-    missing = sorted(ALLOWLIST - modules.keys())
-    assert not stale and not missing, (
-        f"drop these from ALLOWLIST (split or gone): stale={stale}, missing={missing}"
-    )
+    assert not oversized, f"modules over {MAX_LINES} lines must be split: {oversized}"
 
 
 def test_ruff_complexity_ignores_match_the_allowlist() -> None:
     """``per-file-ignores`` for PLR0912/PLR0915 must exempt exactly the tracked set."""
-    assert not (ALLOWLIST & COMPLEXITY_ONLY), "a module is both oversized and complexity-only"
     config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     ignores = config["tool"]["ruff"]["lint"]["per-file-ignores"]
     waived = {
@@ -72,8 +57,17 @@ def test_ruff_complexity_ignores_match_the_allowlist() -> None:
         for pattern, codes in ignores.items()
         if {"PLR0912", "PLR0915"} & set(codes) and pattern.startswith("src/")
     }
-    expected = ALLOWLIST | COMPLEXITY_ONLY
+    expected = COMPLEXITY_ONLY
     assert waived == expected, (
         f"ruff per-file-ignores ({sorted(waived)}) and the tracked exemptions "
         f"({sorted(expected)}) diverged"
+    )
+
+
+def test_complexity_only_entries_still_exist() -> None:
+    """A decomposed or removed module must be dropped from ``COMPLEXITY_ONLY``."""
+    modules = _source_modules()
+
+    assert not (COMPLEXITY_ONLY - modules.keys()), (
+        f"drop these from COMPLEXITY_ONLY (gone or decomposed): {sorted(COMPLEXITY_ONLY - modules.keys())}"
     )
