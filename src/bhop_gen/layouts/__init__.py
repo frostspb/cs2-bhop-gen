@@ -14,7 +14,7 @@ from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.ballistics import PUSH_ENGINE_SCALE
 from bhop_gen.geometry.mesh import Box, fmt_float
 from bhop_gen.geometry.trajectory import Trajectory, spawn_grid_offsets
-from bhop_gen.kv3.schema import MapDocument
+from bhop_gen.kv3.schema import TRIGGER_PUSH_SPAWNFLAGS_ONCE_ONLY, MapDocument
 from bhop_gen.themes import DEFAULT_TIME, ThemePreset, TimePreset
 
 from .architecture import (
@@ -228,7 +228,11 @@ def _emit_pushes(document: MapDocument, trajectory: Trajectory) -> None:
         if ascent.kind == "push" and ascent.shaft_aabb is not None:
             spec = push_trigger_spec(trajectory, ascent)
             document.trigger_push(
-                push_trigger_box(trajectory, ascent), spec.direction, spec.speed
+                push_trigger_box(trajectory, ascent),
+                spec.direction,
+                spec.speed,
+                spawnflags=TRIGGER_PUSH_SPAWNFLAGS_ONCE_ONLY,
+                triggeronstarttouch=True,
             )
 
 

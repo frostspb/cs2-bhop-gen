@@ -41,10 +41,12 @@ PUSH_PAD_THICKNESS: float = 8.0
 PUSH_PAD_MARGIN: float = 32.0
 
 
-#: ``trigger_push`` volume (calibrated in CS2): a thin zone sitting on the push
-#: pad under the shaft footprint instead of the whole analytic shaft.  The shaft
-#: AABB itself stays untouched: the validator checks the analytic arc with it.
-PUSH_TRIGGER_HEIGHT: float = 24.0
+#: ``trigger_push`` volume (calibrated in CS2, push lab round 2): a zone on the
+#: push pad under the shaft footprint instead of the whole analytic shaft.  64 u
+#: catches both a running and a jumped entry (a 24 u zone missed the jumped
+#: one).  The shaft AABB itself stays untouched: the validator checks the
+#: analytic arc with it.
+PUSH_TRIGGER_HEIGHT: float = 64.0
 
 
 @dataclass(frozen=True)
@@ -77,8 +79,9 @@ def push_trigger_spec(trajectory: Trajectory, ascent: Ascent) -> PushTriggerSpec
     arc is solved to land on the receiver centre with ``PUSH_APEX_EXTRA`` of
     apex clearance above it.  ``direction`` is the Source 2 ``pushdir`` (pitch
     negative = up, yaw towards the receiver); ``speed`` is the analytic speed
-    scaled by ``bhop_gen.layouts.PUSH_ENGINE_SCALE`` (Source 2 applies the push as discrete tick
-    impulses) and clamped to ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.  The shaft
+    scaled by ``bhop_gen.layouts.PUSH_ENGINE_SCALE`` (launch margin: scale 1.0
+    lands tight on the receiver's near edge) and clamped to
+    ``PUSH_SPEED_MIN..PUSH_SPEED_MAX``.  The shaft
     footprint must not be covered by the receiver and the axis-wise gap must
     stay within ``PUSH_EXIT_GAP_MAX``.
     """

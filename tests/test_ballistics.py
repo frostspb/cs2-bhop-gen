@@ -44,12 +44,17 @@ def test_emitted_push_speed_applies_engine_scale() -> None:
     solution = push_solution((0.0, 0.0, 0.0), 512.0, (144.0, 0.0))
     emitted = emitted_push_speed(solution)
     assert isinstance(emitted, int)
-    # The entity speed is the analytic speed scaled down by the engine
-    # calibration factor: round(speed * PUSH_ENGINE_SCALE).
+    # The entity speed is the analytic speed times the engine launch margin:
+    # round(speed * PUSH_ENGINE_SCALE).
     assert emitted == int(solution.speed * PUSH_ENGINE_SCALE + 0.5)
-    # A scale of 1.0 gives the full analytic speed, never smaller.
-    assert emitted_push_speed(solution, 1.0) >= emitted
+    # A scale of 1.0 gives the full analytic speed; the production margin (1.10)
+    # sits above it, and any non-positive scale is rejected.
     assert emitted_push_speed(solution, 1.0) == int(solution.speed + 0.5)
+    assert emitted > emitted_push_speed(solution, 1.0)
+    with pytest.raises(ValueError):
+        emitted_push_speed(solution, 0.0)
+    with pytest.raises(ValueError):
+        emitted_push_speed(solution, -1.0)
 
 
 def test_edge_gap_2d_aligned_diagonal_and_overlapping() -> None:

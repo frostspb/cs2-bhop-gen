@@ -94,6 +94,10 @@ TRIGGER_PUSH_DROPPED_KEYS: Final = frozenset(
 #: Default ``trigger_push`` spawnflags (base.fgd): 1 Clients + 4096 account for mass.
 TRIGGER_PUSH_SPAWNFLAGS: Final = 4097
 
+#: Production push zones (calibrated in the push lab): the defaults plus
+#: 128 Once Only; paired with ``triggeronstarttouch=True``.
+TRIGGER_PUSH_SPAWNFLAGS_ONCE_ONLY: Final = TRIGGER_PUSH_SPAWNFLAGS | 128
+
 
 @lru_cache(maxsize=1)
 def template_text() -> str:

@@ -330,8 +330,8 @@ def test_rule3_push_reach_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_catcher(monkeypatch)
 
     # The validator checks the analytic directed arc (scale 1.0) of a clean
-    # 512 u rise; the emitted entity speed is that analytic speed scaled *down* by
-    # the engine calibration scale (round(speed * PUSH_ENGINE_SCALE)).
+    # 512 u rise; the emitted entity speed is that analytic speed times the
+    # engine launch margin (round(speed * PUSH_ENGINE_SCALE)).
     trajectory = _push_fixture(512.0)
     assert check_trajectory(trajectory, preset="medium").ok
 
@@ -344,11 +344,11 @@ def test_rule3_push_reach_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     # The arc lands on the receiver centre, so the full edge margin is kept.
     assert spec.solution.landing_xy == pytest.approx((400.0, 0.0))
 
-    # A rise past PUSH_SPEED_MAX caps the emitted speed below the analytic need
-    # (scale 1.0: the 0.45 calibration alone keeps a 4096 u rise under the cap).
+    # A rise past PUSH_SPEED_MAX caps the emitted speed below the analytic need,
+    # whatever the launch margin.
     tall = _push_fixture(4096.0)
     tall_spec = push_trigger_spec(tall, tall.ascents[0])
-    assert emitted_push_speed(tall_spec.solution) < PUSH_SPEED_MAX
+    assert tall_spec.speed == PUSH_SPEED_MAX
     monkeypatch.setattr("bhop_gen.layouts.PUSH_ENGINE_SCALE", 1.0)
     assert push_trigger_spec(tall, tall.ascents[0]).speed == PUSH_SPEED_MAX
     assert tall_spec.solution.speed > PUSH_SPEED_MAX

@@ -302,7 +302,7 @@ def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> 
     for trigger, ascent in zip(push_triggers, push_traj.ascents):
         assert ascent.shaft_aabb is not None
         box = _aabb(trigger)
-        # Thin calibrated zone on the pad (XY = shaft footprint), not the shaft.
+        # 64 u calibrated zone on the pad (XY = shaft footprint), not the shaft.
         assert box.min[:2] == pytest.approx(ascent.shaft_aabb.min[:2], abs=1e-9)
         assert box.max[:2] == pytest.approx(ascent.shaft_aabb.max[:2], abs=1e-9)
         entry = push_traj.platforms[push_traj.segments[ascent.receiving_segment].start]
@@ -315,8 +315,8 @@ def test_push_trigger_emitted_in_reserved_shaft_and_ramp_ascent_emits_none() -> 
         # Directed at the receiver: Source 2 pitch is negative (upwards).
         assert float(props.get("pushdir").split()[0]) < 0.0
         assert props.get("speed") == str(spec.speed)
-        assert props.get("triggeronstarttouch") == "0"
-        assert props.get("spawnflags") == "4097"
+        assert props.get("triggeronstarttouch") == "1"
+        assert props.get("spawnflags") == "4225"
 
     ramp_params = TrajectoryParams.for_preset("medium", count=25, seed=1, ascent="ramp")
     ramp_traj = generate(ramp_params)
@@ -473,14 +473,14 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
     push_boxes = []
     for entity, shaft in zip(push_entities, push_shafts):
         box = _aabb(entity)
-        # Thin zone on the pad: XY = shaft footprint, Z = pad top .. +PUSH_TRIGGER_HEIGHT.
+        # 64 u zone on the pad: XY = shaft footprint, Z = pad top .. +PUSH_TRIGGER_HEIGHT.
         assert box.min[:2] == pytest.approx(shaft.min[:2], abs=1e-9)
         assert box.max[:2] == pytest.approx(shaft.max[:2], abs=1e-9)
         assert box.size[2] == pytest.approx(PUSH_TRIGGER_HEIGHT, abs=1e-9)
         assert shaft.min[2] - 1e-9 <= box.min[2] and box.max[2] <= shaft.max[2] + 1e-9
         props = _properties(entity)
-        assert props.get("triggeronstarttouch") == "0"
-        assert props.get("spawnflags") == "4097"
+        assert props.get("triggeronstarttouch") == "1"
+        assert props.get("spawnflags") == "4225"
         for key in ("pushdir", "speed"):
             assert isinstance(props.get(key), str) and props.get(key)
         push_boxes.append(box)

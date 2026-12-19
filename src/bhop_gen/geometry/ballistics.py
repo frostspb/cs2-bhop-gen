@@ -59,11 +59,12 @@ PUSH_APEX_EXTRA_RANGE: Tuple[float, float] = (48.0, 64.0)
 #: Apex clearances tried in order by :func:`solve_push`.
 PUSH_APEX_EXTRA_ORDER: Tuple[float, ...] = (56.0, 64.0, 48.0)
 
-#: Calibration scale applied to the analytic push speed on the emitted entity
-#: (Source 2 applies the push as discrete tick impulses).  The validator always
-#: checks the analytic speed (factor 1.0); only the entity value is scaled.
+#: Launch margin applied to the analytic push speed on the emitted entity.  The
+#: validator always checks the analytic speed (factor 1.0); only the entity
+#: value is scaled.  Calibrated in the push lab: scale 1.0 lands tight on the
+#: receiver's near edge, 1.10 puts the arc centre on the receiver.
 #: Adjust after a CS2 playtest when the player overshoots or undershoots.
-PUSH_ENGINE_SCALE: float = 0.30
+PUSH_ENGINE_SCALE: float = 1.10
 
 #: Minimum distance of the push landing point from every receiver edge (u).
 PUSH_LANDING_EDGE_MARGIN: float = 32.0
@@ -161,8 +162,8 @@ def emitted_push_speed(
     solution: PushSolution, engine_scale: float = PUSH_ENGINE_SCALE
 ) -> int:
     """Integer speed = round(analytic speed * engine_scale)."""
-    if not 0.0 < engine_scale <= 1.0:
-        raise ValueError(f"engine_scale must be within (0, 1], got {engine_scale!r}")
+    if engine_scale <= 0.0:
+        raise ValueError(f"engine_scale must be > 0, got {engine_scale!r}")
     return int(math.floor(solution.speed * engine_scale + 0.5))
 
 

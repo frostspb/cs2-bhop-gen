@@ -887,8 +887,8 @@ def check_trajectory(
         receiver = platforms[segment.end]
         # Bug 5: check the real push arc (analytic speed, tick factor 1.0).  The
         # launch sits on the entry platform top under the shaft centre; the
-        # integer speed emitted on the entity is divided by 0.88 for the tick
-        # impulse and is never used here.
+        # integer speed emitted on the entity (analytic speed times the engine
+        # launch margin) is never used here.
         from .ballistics import push_solution  # noqa: PLC0415 - flat import list above
 
         shaft = ascent.shaft_aabb
