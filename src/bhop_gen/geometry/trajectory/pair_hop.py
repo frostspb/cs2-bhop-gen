@@ -17,9 +17,9 @@ from .steer import _cross_tier_ok, _landing_shift
 
 if TYPE_CHECKING:  # ramps / ramp_pair import this package, so those stay local
     from ..ramp_pair import RampPair
+    from .course import _Course
     from .model import Platform
     from .steer import _SegSpec
-    from .waves import _Course
 
 
 def pair_exit_origin(pair: "RampPair") -> Vec3:

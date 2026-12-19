@@ -461,6 +461,8 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
         + len(traj.ramps)
         # Each mirrored surf ramp pair is emitted as two separate world meshes.
         + 2 * len(traj.ramp_pairs)
+        # Each chute is emitted as three separate world meshes.
+        + 3 * len(traj.chutes)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

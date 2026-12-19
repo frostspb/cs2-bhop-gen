@@ -394,7 +394,7 @@ def test_resolve_ramp_every_follows_the_preset() -> None:
 
 
 def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: int) -> int:
-    """Base slab + columns + finish/secret room boxes and supports for a preset trajectory."""
+    """Base slab, columns, rooms, supports and chutes for a preset trajectory."""
     params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=ramp_every)
     trajectory = generate(params)
     return (
@@ -402,6 +402,8 @@ def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: i
         + len(zone_boxes(trajectory))
         + len(room_supports(trajectory))
         + len(push_pad_boxes(trajectory))
+        # Each chute is emitted as three separate world meshes.
+        + 3 * len(trajectory.chutes)
     )
 
 

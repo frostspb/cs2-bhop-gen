@@ -37,6 +37,7 @@ from .architecture import _column_blocks_route as _column_blocks_route
 from .architecture import _hop_corridor_blocked as _hop_corridor_blocked
 from .architecture import _push_ascent_exit_blocked as _push_ascent_exit_blocked
 from .architecture import _secret_corridor_blocked as _secret_corridor_blocked
+from .chutes import emit_chutes
 from .geom import _EPS as _EPS
 from .geom import (
     DESTINATION_EDGE_INSET,
@@ -327,6 +328,7 @@ def trajectory_map(
     for _, pair in trajectory.ramp_pairs:
         for wedge in pair.ramps:
             document.ramp(wedge, preset.ramp)
+    emit_chutes(document, trajectory, preset)
 
     volumes = teleport_volumes(trajectory)
     architecture = architecture_boxes(trajectory)

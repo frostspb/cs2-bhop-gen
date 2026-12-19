@@ -6,6 +6,13 @@ so ``bhop_gen.geometry.<name>`` stays a single import path.
 
 from __future__ import annotations
 
+from .chute import CHUTE_CURB_HEIGHT as CHUTE_CURB_HEIGHT
+from .chute import CHUTE_CURB_WIDTH as CHUTE_CURB_WIDTH
+from .chute import CHUTE_ENTRY_GAP as CHUTE_ENTRY_GAP
+from .chute import CHUTE_ENTRY_LIP as CHUTE_ENTRY_LIP
+from .chute import CHUTE_WIDTH as CHUTE_WIDTH
+from .chute import Chute as Chute
+from .chute import build_chute as build_chute
 from .ramp_pair import BOOST as BOOST
 from .ramp_pair import PAIR_CROSS_DROP as PAIR_CROSS_DROP
 from .ramp_pair import PAIR_CROSS_GAP as PAIR_CROSS_GAP

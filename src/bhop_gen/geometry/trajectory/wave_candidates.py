@@ -127,6 +127,11 @@ def _candidate_solids_clear(
         return False
     if not _ramps_clear(candidate.aabb, earlier_ramps, clearance):
         return False
+    if candidate_ramp is not None and hasattr(candidate_ramp, "curbs"):
+        # A chute is a slide, not a wedge: the receiver abuts the chute exit by design
+        # (same top z), and the slab-vs-previous rule already lives in _chute_hop via
+        # footprint_distance, so the ridge-neighbour test does not apply to it.
+        return True
     if candidate_ramp is None:
         return True
     if overlap(candidate.aabb, candidate_ramp.aabb):
@@ -246,6 +251,7 @@ def _assemble_waves(
     params: TrajectoryParams,
     rng: random.Random,
     pairs=(),
+    chutes=(),
 ) -> Trajectory:
     """Wrap the accepted chain into a :class:`Trajectory` (platform headings, tiers, secrets)."""
     last = len(chain) - 1
@@ -293,6 +299,7 @@ def _assemble_waves(
             checkpoints,
             spawn_count,
             ramp_pairs=tuple(pairs),
+            chutes=tuple(chutes),
         ),
         rng,
     )

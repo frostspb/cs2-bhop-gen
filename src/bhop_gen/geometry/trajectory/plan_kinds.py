@@ -10,6 +10,8 @@ from .constants import DECK_MAX, DECK_MIN
 from .params import TrajectoryParams
 from .steer import _SegSpec
 
+CHUTE_PROB: float = 0.13  # share of eligible descent segments planned as chutes
+
 
 def _plan_wave_kinds(
     total: int,
@@ -56,6 +58,27 @@ def _plan_ramp_pairs(
         if planned and planned[-1] == pos - 1:
             continue  # never two pairs back to back
         if rng.random() < PAIR_PROB:
+            planned.append(pos)
+    return tuple(planned)
+
+
+def _plan_chutes(
+    kinds: tuple[bool, ...],
+    specs: tuple[_SegSpec, ...],
+    params: TrajectoryParams,
+) -> tuple[int, ...]:
+    """Descent segments planned as chutes (rare variant, own RNG stream).
+
+    Chutes are drawn from ``random.Random(f"chute:{seed}")`` so a trajectory
+    without chutes keeps the platform hashes of the plain wave stream.  A chute
+    never takes segment 0 (the flat warm-up hop), a ramp position or an ascent.
+    """
+    rng = random.Random(f"chute:{params.seed}")
+    planned: list[int] = []
+    for pos, kind in enumerate(kinds):
+        if kind or pos == 0 or not specs[pos].descent:
+            continue
+        if rng.random() < CHUTE_PROB:
             planned.append(pos)
     return tuple(planned)
 

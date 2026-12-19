@@ -42,6 +42,8 @@ Direction approved 2026-12-19; each item via Approval Gate.
 - Length presets (former Stage 3.1 remainder: short / medium / long courses).
 - `--theme` accepts the key only; add a label lookup.
 - The other 3 themes in game (only `hazard_industrial` was playtested).
+- Two classes named `_Course`: `trajectory/generate.py` (waves-off chain) and `trajectory/course.py`
+  (waves chain, re-exported by the package `__init__`). Rename one (e.g. `LinearCourse`) to avoid confusion.
 
 ## Stage 4 - C# GUI launcher
 

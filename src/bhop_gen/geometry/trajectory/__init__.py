@@ -63,6 +63,8 @@ from ..ballistics import push_arc_hit as push_arc_hit
 from ..ballistics import push_solution as push_solution
 from ..ballistics import reach_limit as reach_limit
 from ..ballistics import solve_push as solve_push
+from .candidate_options import _candidate_options as _candidate_options
+from .chute_hop import _chute_hop as _chute_hop
 from .constants import ASCENT_KINDS as ASCENT_KINDS
 from .constants import ASCENT_RAMP_MIN_RISE as ASCENT_RAMP_MIN_RISE
 from .constants import ASCENT_RAMP_STEP_RISE_MAX as ASCENT_RAMP_STEP_RISE_MAX
@@ -94,9 +96,12 @@ from .constants import SPAWN_COLUMNS as SPAWN_COLUMNS
 from .constants import SPAWN_MARGIN as SPAWN_MARGIN
 from .constants import SPAWN_SPACING as SPAWN_SPACING
 from .constants import TURN_EPS as TURN_EPS
+from .course import _Course as _Course
 from .generate import generate as generate
 from .generate_ramp import _flat_hop as _flat_hop
 from .generate_ramp import _ramp_hop as _ramp_hop
+from .hops import _ascent_hop as _ascent_hop
+from .hops import _descent_hop as _descent_hop
 from .mathutil import _xy_footprints_overlap as _xy_footprints_overlap
 from .mathutil import _xy_overlap as _xy_overlap
 from .mathutil import _z_gap as _z_gap
@@ -113,6 +118,8 @@ from .pair_hop import _pair_hop as _pair_hop
 from .pair_hop import pair_exit_origin as pair_exit_origin
 from .params import TrajectoryParams as TrajectoryParams
 from .plan import plan_segment_kinds as plan_segment_kinds
+from .plan_kinds import CHUTE_PROB as CHUTE_PROB
+from .plan_kinds import _plan_chutes as _plan_chutes
 from .plan_kinds import _plan_ramp_pairs as _plan_ramp_pairs
 from .plan_kinds import _plan_wave_kinds as _plan_wave_kinds
 from .presets import PRESETS as PRESETS
@@ -130,6 +137,7 @@ from .presets import _remaining_feasible as _remaining_feasible
 from .presets import max_gap_for as max_gap_for
 from .presets import spawn_footprint as spawn_footprint
 from .presets import spawn_grid_offsets as spawn_grid_offsets
+from .ramp_hop import _ramp_candidate as _ramp_candidate
 from .steer import _cross_tier_ok as _cross_tier_ok
 from .steer import _finalize as _finalize
 from .steer import _flatten_tier_plan as _flatten_tier_plan
