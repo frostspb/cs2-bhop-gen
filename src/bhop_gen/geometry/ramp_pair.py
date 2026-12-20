@@ -1,9 +1,16 @@
 """Mirrored surf ramp pairs: two opposed wedges with an airborne crossover.
 
-The rider enters wedge A (``side=+1``, ridge on the travel axis), leaves its
-ridge top end, flies forward and to the right onto the face of the mirrored
-wedge B (``side=-1``, ridge top ``PAIR_CROSS_DROP`` lower and shifted
-``PAIR_RIDGE_OFFSET`` to the right), rides B, and exits at B's ridge end.
+The rider enters wedge A (``side=-1``, ridge ``PAIR_RIDGE_GAP / 2`` to the LEFT
+of the travel axis), leaves its ridge top end, flies forward and to the right
+across the trough onto the face of the mirrored wedge B (``side=+1``, ridge top
+``PAIR_CROSS_DROP`` lower and ``PAIR_RIDGE_GAP / 2`` to the RIGHT of the axis),
+rides B, and exits at B's ridge end.  Both wedges form a trough: the vertical
+walls are on the outside, the surf faces look towards the travel axis and their
+low base edges meet exactly on it.  Each wedge is the single-ramp wedge turned
+180 degrees about its own ridge line, so the ridge lines (entry, crossover,
+exit) are those of the single ramp.
+``PAIR_RIDGE_GAP`` is ``2 * ramp_base_width``: the two base edges touch on the
+axis and the faces never cross (a shorter gap overlaps and forms an X).
 Lateral motion during the crossover is modelled as constant velocity (a
 placeholder, like ``BOOST``, tuned in game): ``v_lat = PAIR_LATERAL_SHIFT / t``.
 """
@@ -19,9 +26,12 @@ from .ramps import BOOST, SurfRamp, flight_time
 PAIR_PROB: float = 0.14            # share of ramp segments planned as pairs
 PAIR_CROSS_GAP: float = 64.0       # along-travel gap between A far end and B near end
 PAIR_CROSS_DROP: float = 32.0      # B ridge top below A ridge top
-PAIR_RIDGE_OFFSET: float = 32.0    # B ridge line offset to the RIGHT of A ridge line
-PAIR_LATERAL_SHIFT: float = 64.0   # lateral (right) rider displacement during crossover
-PAIR_LATERAL_SPEED_MAX: float = 200.0  # validator cap on the lateral speed (actual ~150)
+PAIR_RIDGE_GAP: float = 256.0      # ridge-to-ridge lateral gap (2 x ramp_base_width)
+PAIR_LATERAL_SHIFT: float = 192.0  # rightward rider displacement during the crossover
+PAIR_LATERAL_SPEED_MAX: float = 400.0  # validator cap on the crossover lateral speed (actual ~370)
+PAIR_EXIT_CLEARANCE: float = 96.0    # free run between B's far end and the landing slab near edge
+PAIR_EXIT_BOOST: float = 1.39        # exit speed-up of a pair: the rider rides two wedges
+PAIR_MIN_MAP_COUNT: int = 24         # maps with at least this many platforms owe one pair
 
 
 @dataclass(frozen=True)
@@ -73,13 +83,13 @@ def pair_wedge_length(ramp_length: float) -> float:
 class RampPair:
     """A mirrored surf ramp pair: entry wedge ``first`` and landing wedge ``second``."""
 
-    first: SurfRamp        # side=+1
-    second: SurfRamp       # side=-1
+    first: SurfRamp        # side=-1
+    second: SurfRamp       # side=+1
 
     def __post_init__(self) -> None:
-        if self.first.side != 1 or self.second.side != -1:
+        if self.first.side != -1 or self.second.side != 1:
             raise ValueError(
-                f"ramp pair needs sides +1/-1, got {self.first.side!r}/{self.second.side!r}"
+                f"ramp pair needs sides -1/+1, got {self.first.side!r}/{self.second.side!r}"
             )
 
     @property
@@ -102,27 +112,33 @@ class RampPair:
         return self.second.exit_point()
 
     def exit_velocity(self, entry_speed: float) -> Vec3:
-        """Exit velocity of the second wedge at ``entry_speed``."""
-        return self.second.exit_velocity(entry_speed)
+        """Exit velocity of the second wedge at ``entry_speed``.
+
+        The rider is sped up by ``BOOST`` on each wedge, so the pair exits at
+        ``entry_speed * PAIR_EXIT_BOOST``.
+        """
+        return self.second.exit_velocity(entry_speed, boost=PAIR_EXIT_BOOST)
 
     def crossover(self, entry_speed: float) -> Crossover:
         """Analytic crossover from A's ridge end onto the face of B.
 
         The rider launches from A's ridge top end with horizontal forward speed
         ``entry_speed * BOOST`` and constant lateral speed
-        ``PAIR_LATERAL_SHIFT / t`` to the right, landing at lateral offset
-        ``p = PAIR_LATERAL_SHIFT - PAIR_RIDGE_OFFSET`` down B's face from B's
-        ridge line. Lateral motion is a constant-velocity placeholder.
+        ``PAIR_LATERAL_SHIFT / t`` and lands ``p = PAIR_RIDGE_GAP -
+        PAIR_LATERAL_SHIFT`` down B's face from B's ridge line (towards B's
+        base, i.e. towards the travel axis); with the default constants that is
+        half way down the face (``p = 64``).  Lateral motion is a
+        constant-velocity placeholder.
         """
         origin = _ridge_top_end(self.first)
         d = self.first.ridge_dir
         r = _right_of(d)
-        p = PAIR_LATERAL_SHIFT - PAIR_RIDGE_OFFSET
+        p = PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT
         ridge_top_z = self.second.center[2] + self.second.height / 2.0
         target_z = ridge_top_z - p * tan(radians(self.second.slope_deg))
         forward_speed = entry_speed * BOOST
         time = flight_time(origin, (forward_speed, 0.0, 0.0), target_z)
-        lateral_speed = PAIR_LATERAL_SHIFT / time
+        lateral_speed = abs(PAIR_LATERAL_SHIFT) / time
         point = (
             origin[0] + d[0] * forward_speed * time + r[0] * PAIR_LATERAL_SHIFT,
             origin[1] + d[1] * forward_speed * time + r[1] * PAIR_LATERAL_SHIFT,
@@ -156,7 +172,13 @@ def build_ramp_pair(
     base_width: float,
     slope_deg: float,
 ) -> RampPair:
-    """Place wedge A after ``exit_xy`` and the mirrored wedge B across the gap."""
+    """Place wedge A after ``exit_xy`` and the mirrored wedge B across the gap.
+
+    A's ridge sits ``PAIR_RIDGE_GAP / 2`` to the left of the travel axis, B's
+    ``PAIR_RIDGE_GAP / 2`` to the right; each wedge extends its base towards the
+    axis, so the box centre sits ``base_width / 2`` *past* the ridge line, in
+    the direction of ``base_dir``, and the two base edges meet on the axis.
+    """
     d = _unit_travel(d)
     wedge_length = pair_wedge_length(ramp_length)
     if not base_width > 0:
@@ -164,34 +186,34 @@ def build_ramp_pair(
 
     width = base_width
     height = width * tan(radians(slope_deg))
-    left = (-d[1], d[0])
     right = _right_of(d)
+    half_gap = PAIR_RIDGE_GAP / 2.0
+
+    def wedge_center(along: float, ridge_offset: float, top: float, side: int) -> Vec3:
+        bx, by = (-side * d[1], side * d[0])  # base_dir of a wedge with this side
+        return (
+            exit_xy[0] + d[0] * along + right[0] * ridge_offset + bx * width / 2.0,
+            exit_xy[1] + d[1] * along + right[1] * ridge_offset + by * width / 2.0,
+            top - height / 2.0,
+        )
 
     a_along = entry_offset + wedge_length / 2.0
     first = SurfRamp(
-        center=(
-            exit_xy[0] + d[0] * a_along + left[0] * width / 2.0,
-            exit_xy[1] + d[1] * a_along + left[1] * width / 2.0,
-            prev_top - height / 2.0,
-        ),
-        length=wedge_length,
-        base_width=width,
-        slope_deg=slope_deg,
-        heading=heading,
-        side=1,
-    )
-
-    b_along = entry_offset + wedge_length + PAIR_CROSS_GAP + wedge_length / 2.0
-    second = SurfRamp(
-        center=(
-            exit_xy[0] + d[0] * b_along + right[0] * PAIR_RIDGE_OFFSET + right[0] * width / 2.0,
-            exit_xy[1] + d[1] * b_along + right[1] * PAIR_RIDGE_OFFSET + right[1] * width / 2.0,
-            prev_top - PAIR_CROSS_DROP - height / 2.0,
-        ),
+        center=wedge_center(a_along, -half_gap, prev_top, -1),
         length=wedge_length,
         base_width=width,
         slope_deg=slope_deg,
         heading=heading,
         side=-1,
+    )
+
+    b_along = entry_offset + wedge_length + PAIR_CROSS_GAP + wedge_length / 2.0
+    second = SurfRamp(
+        center=wedge_center(b_along, half_gap, prev_top - PAIR_CROSS_DROP, 1),
+        length=wedge_length,
+        base_width=width,
+        slope_deg=slope_deg,
+        heading=heading,
+        side=1,
     )
     return RampPair(first=first, second=second)

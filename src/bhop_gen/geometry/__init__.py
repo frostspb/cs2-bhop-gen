@@ -16,10 +16,13 @@ from .chute import build_chute as build_chute
 from .ramp_pair import BOOST as BOOST
 from .ramp_pair import PAIR_CROSS_DROP as PAIR_CROSS_DROP
 from .ramp_pair import PAIR_CROSS_GAP as PAIR_CROSS_GAP
+from .ramp_pair import PAIR_EXIT_BOOST as PAIR_EXIT_BOOST
+from .ramp_pair import PAIR_EXIT_CLEARANCE as PAIR_EXIT_CLEARANCE
 from .ramp_pair import PAIR_LATERAL_SHIFT as PAIR_LATERAL_SHIFT
 from .ramp_pair import PAIR_LATERAL_SPEED_MAX as PAIR_LATERAL_SPEED_MAX
+from .ramp_pair import PAIR_MIN_MAP_COUNT as PAIR_MIN_MAP_COUNT
 from .ramp_pair import PAIR_PROB as PAIR_PROB
-from .ramp_pair import PAIR_RIDGE_OFFSET as PAIR_RIDGE_OFFSET
+from .ramp_pair import PAIR_RIDGE_GAP as PAIR_RIDGE_GAP
 from .ramp_pair import Aabb as Aabb
 from .ramp_pair import Crossover as Crossover
 from .ramp_pair import RampPair as RampPair

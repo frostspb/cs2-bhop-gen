@@ -12,10 +12,13 @@ from bhop_gen.geometry.ballistics import RAMP_LANDING_MARGIN
 from bhop_gen.geometry.ramp_pair import (
     PAIR_CROSS_DROP,
     PAIR_CROSS_GAP,
+    PAIR_EXIT_BOOST,
+    PAIR_EXIT_CLEARANCE,
     PAIR_LATERAL_SHIFT,
     PAIR_LATERAL_SPEED_MAX,
+    PAIR_MIN_MAP_COUNT,
     PAIR_PROB,
-    PAIR_RIDGE_OFFSET,
+    PAIR_RIDGE_GAP,
     Crossover,
     RampPair,
     build_ramp_pair,
@@ -83,9 +86,12 @@ def test_pair_constants_match_contract() -> None:
     assert PAIR_PROB == 0.14
     assert PAIR_CROSS_GAP == 64.0
     assert PAIR_CROSS_DROP == 32.0
-    assert PAIR_RIDGE_OFFSET == 32.0
-    assert PAIR_LATERAL_SHIFT == 64.0
-    assert PAIR_LATERAL_SPEED_MAX == 200.0
+    assert PAIR_RIDGE_GAP == 256.0
+    assert PAIR_LATERAL_SHIFT == 192.0
+    assert PAIR_LATERAL_SPEED_MAX == 400.0
+    assert PAIR_EXIT_CLEARANCE == 96.0
+    assert PAIR_EXIT_BOOST == pytest.approx(1.39)
+    assert PAIR_MIN_MAP_COUNT == 24
     assert RAMP_LANDING_MARGIN == 24.0
 
 
@@ -94,8 +100,11 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     pair, d = _build(entry_offset=entry_offset)
     first, second = pair.ramps
     assert (first, second) == (pair.first, pair.second)
-    assert first.side == 1
-    assert second.side == -1
+    # Trough: A's ridge is left of the travel axis, B's right; both bases look
+    # towards the axis and their low edges meet exactly on it.  The vertical
+    # walls are on the outside.
+    assert first.side == -1
+    assert second.side == 1
     assert first.heading == second.heading == 0.0
 
     wedge_length = pair_wedge_length(RAMP_LENGTH)
@@ -103,35 +112,49 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     assert first.length == second.length == wedge_length
 
     width = BASE_WIDTH
+    half_gap = PAIR_RIDGE_GAP / 2.0
     height = width * tan(radians(50.0))
     assert first.height == pytest.approx(height, abs=1e-9)
     assert first.center[2] + first.height / 2 == pytest.approx(PREV_TOP, abs=1e-9)
 
-    # A's ridge line lies on the travel axis and starts at ramp_entry_offset.
+    # A's ridge line sits half_gap to the LEFT of the travel axis and starts at
+    # ramp_entry_offset.
     a_start, a_end = first.vertices()[:2]
     assert a_start[2] == pytest.approx(PREV_TOP, abs=1e-9)
     assert a_end[2] == pytest.approx(PREV_TOP, abs=1e-9)
     la_start = _local(a_start, EXIT_XY, d)
     la_end = _local(a_end, EXIT_XY, d)
-    assert la_start[1] == pytest.approx(0.0, abs=1e-9)
-    assert la_end[1] == pytest.approx(0.0, abs=1e-9)
+    assert la_start[1] == pytest.approx(-half_gap, abs=1e-9)
+    assert la_end[1] == pytest.approx(-half_gap, abs=1e-9)
     assert la_start[0] == pytest.approx(entry_offset, abs=1e-9)
     assert la_end[0] == pytest.approx(entry_offset + wedge_length, abs=1e-9)
-    assert _local(first.center, EXIT_XY, d)[1] == pytest.approx(-width / 2, abs=1e-9)
+    assert _local(first.center, EXIT_XY, d)[1] == pytest.approx(-half_gap + width / 2, abs=1e-9)
+    assert first.base_dir == pytest.approx((d[1], -d[0]))  # A's base towards +lateral (the axis)
+    # A's face falls from its ridge towards the axis: the base corners are lower
+    # and one base_width to the right of the ridge corners.
+    assert min(_local(v, EXIT_XY, d)[1] for v in first.vertices()) == pytest.approx(-half_gap, abs=1e-9)
+    assert max(_local(v, EXIT_XY, d)[1] for v in first.vertices()) == pytest.approx(
+        -half_gap + width, abs=1e-9
+    )
 
-    # B's ridge top is PAIR_CROSS_DROP lower and PAIR_RIDGE_OFFSET to the right.
+    # B's ridge top is PAIR_CROSS_DROP lower and half_gap to the RIGHT of the axis.
     b_start, b_end = second.vertices()[:2]
     assert b_start[2] == pytest.approx(PREV_TOP - PAIR_CROSS_DROP, abs=1e-9)
     assert b_end[2] == pytest.approx(PREV_TOP - PAIR_CROSS_DROP, abs=1e-9)
     lb_start = _local(b_start, EXIT_XY, d)
     lb_end = _local(b_end, EXIT_XY, d)
-    assert lb_start[1] == pytest.approx(PAIR_RIDGE_OFFSET, abs=1e-9)
-    assert lb_end[1] == pytest.approx(PAIR_RIDGE_OFFSET, abs=1e-9)
+    assert lb_start[1] == pytest.approx(half_gap, abs=1e-9)
+    assert lb_end[1] == pytest.approx(half_gap, abs=1e-9)
     assert lb_start[0] == pytest.approx(entry_offset + wedge_length + PAIR_CROSS_GAP, abs=1e-9)
     assert lb_end[0] == pytest.approx(entry_offset + 2 * wedge_length + PAIR_CROSS_GAP, abs=1e-9)
     assert _local(second.center, EXIT_XY, d)[1] == pytest.approx(
-        PAIR_RIDGE_OFFSET + width / 2, abs=1e-9
+        half_gap - width / 2, abs=1e-9
     )
+    # B's face falls from its ridge towards the axis (towards A's base edge).
+    assert second.base_dir == pytest.approx((-d[1], d[0]))
+    laterals = [_local(v, EXIT_XY, d)[1] for v in second.vertices()]
+    assert min(laterals) == pytest.approx(half_gap - width, abs=1e-9)
+    assert max(laterals) == pytest.approx(half_gap, abs=1e-9)
 
     # Along-travel gap between A's far end and B's near end; total pair span.
     assert lb_start[0] - la_end[0] == pytest.approx(PAIR_CROSS_GAP, abs=1e-9)
@@ -172,9 +195,9 @@ def test_crossover_lands_inside_second_face(
     along = delta[0] * d[0] + delta[1] * d[1]
     lateral = delta[0] * base_dir[0] + delta[1] * base_dir[1]
 
-    # The point lies on the face plane of B, p = shift - offset down from the ridge.
+    # The point lies on the face plane of B, p = ridge_gap - shift down from the ridge.
     ridge_top_z = second.center[2] + second.height / 2
-    expected_p = PAIR_LATERAL_SHIFT - PAIR_RIDGE_OFFSET
+    expected_p = PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT
     assert lateral == pytest.approx(expected_p, abs=1e-6)
     assert point[2] == pytest.approx(
         ridge_top_z - lateral * tan(radians(slope_deg)), abs=1e-6
@@ -188,15 +211,18 @@ def test_crossover_lands_inside_second_face(
     assert second.length - along >= RAMP_LANDING_MARGIN
 
     # Lateral speed within the expected band and under the validator cap.
-    assert 140.0 < cross.lateral_speed < 200.0
+    assert 300.0 < cross.lateral_speed < 400.0
     assert cross.lateral_speed < PAIR_LATERAL_SPEED_MAX
-    assert cross.lateral_speed == pytest.approx(PAIR_LATERAL_SHIFT / cross.time, abs=1e-9)
+    assert cross.lateral_speed == pytest.approx(
+        abs(PAIR_LATERAL_SHIFT) / cross.time, abs=1e-9
+    )
 
-    # Analytic self-consistency of the ballistic crossover.
+    # Analytic self-consistency of the ballistic crossover (right of A's ridge).
     t = cross.time
     fall = origin[2] - point[2]
     assert fall == pytest.approx(0.5 * GRAVITY * t * t, abs=1e-6)
     right = (d[1], -d[0])
+    assert PAIR_LATERAL_SHIFT > 0.0
     assert point[0] == pytest.approx(
         origin[0] + d[0] * cross.forward_speed * t + right[0] * PAIR_LATERAL_SHIFT, abs=1e-6
     )
@@ -332,6 +358,8 @@ def test_deterministic_frozen_and_pair_validation() -> None:
     assert isinstance(first_pair.first, SurfRamp)
     assert isinstance(first_pair.second, SurfRamp)
     assert first_pair.exit_point() == pytest.approx(first_pair.second.exit_point(), abs=1e-12)
+    # Two wedges, two speed-ups: the pair exits at PAIR_EXIT_BOOST.
     assert first_pair.exit_velocity(380.0) == pytest.approx(
-        first_pair.second.exit_velocity(380.0), abs=1e-12
+        first_pair.second.exit_velocity(380.0, boost=PAIR_EXIT_BOOST), abs=1e-12
     )
+    assert abs(first_pair.exit_velocity(380.0)[0]) == pytest.approx(380.0 * PAIR_EXIT_BOOST)

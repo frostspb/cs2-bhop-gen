@@ -52,6 +52,7 @@ def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ram
                     rides_ramp, gap: float, drop: float, turn: float, heading: float,
                     is_pair: bool = False, is_chute: bool = False) -> None:
     from ..ramp_pair import PAIR_CROSS_DROP  # ramp_pair imports ramps: keep this local
+    from .wave_candidates import _shaft_exit_prism  # local: wave_candidates imports this module
 
     candidate, shaft = chosen
     committed_drop = drop + PAIR_CROSS_DROP if is_pair else drop
@@ -72,6 +73,7 @@ def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ram
         course.ramp_entries.append((seg_index, candidate_ramp, spec.tier))
     if shaft is not None:
         course.shafts.append((seg_index, shaft))
+        course.shaft_prisms.append((seg_index, _shaft_exit_prism(shaft, candidate)))
     course.headings.append(heading)
     sign = (turn > 0) - (turn < 0)
     if sign == 0:
@@ -82,13 +84,25 @@ def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ram
         course.yaw_sign, course.yaw_run = sign, 1
 
 
+def _pair_due(course: _Course, seg_index: int) -> bool:
+    """True while a map of ``PAIR_MIN_MAP_COUNT``+ platforms still owes its first pair.
+
+    The debt is collected on the first ramp descent segment that fits a pair;
+    planned pairs are unaffected, so pairs stay rare after the first one.
+    """
+    from ..ramp_pair import PAIR_MIN_MAP_COUNT  # ramp_pair imports ramps: keep this local
+
+    return course.params.count >= PAIR_MIN_MAP_COUNT and seg_index > 0
+
+
 def _place_segment(course: _Course, seg_index: int) -> bool:
     """Try up to ``params.max_attempts`` candidates for segment ``seg_index``."""
     params = course.params
     rng = course.rng
     spec = course.specs[seg_index]
     rides_ramp = spec.descent and course.kinds[seg_index]
-    is_pair = rides_ramp and seg_index in course.pair_segments
+    sticky = not course.pairs and _pair_due(course, seg_index)
+    is_pair = rides_ramp and (sticky or seg_index in course.pair_segments)
     is_chute = (spec.descent and seg_index > 0 and not rides_ramp
                 and seg_index in course.chute_segments)
     for attempt in range(params.max_attempts):
@@ -100,7 +114,7 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
             is_chute = False
         if spec.descent:
             hop = _descent_hop(rng, params, seg_index, rides_ramp or is_chute,
-                               course.yaw_sign, course.yaw_run)
+                               course.yaw_sign, course.yaw_run, is_pair=is_pair)
             if seg_index == 0:
                 rides_ramp = False
         else:
@@ -115,12 +129,19 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
         built = _candidate_options(course, seg_index, spec, rides_ramp or is_chute,
                                    heading, d, exit_dist, drop, gap, is_pair=is_pair,
                                    is_chute=is_chute)
+        if built is None and is_pair and sticky and seg_index not in course.pair_segments:
+            # The owed pair does not fit here: the segment degrades to a single
+            # ramp and the debt moves on to the next eligible segment.
+            built = _candidate_options(course, seg_index, spec, rides_ramp,
+                                       heading, d, exit_dist, drop, gap)
+            is_pair = False
         if built is None:
             continue
         candidate_ramp, options, gap = built
         chosen = _choose_candidate(options, candidate_ramp, prev, spec.tier,
                                    course.chain, course.platform_tiers, course.ramp_entries,
-                                   course.ramp_solids, course.shafts, params)
+                                   course.ramp_solids, course.shafts, params,
+                                   shaft_prisms=course.shaft_prisms)
         if chosen is None:
             continue
         _commit_segment(course, seg_index, spec, chosen, candidate_ramp, rides_ramp,

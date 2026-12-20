@@ -36,7 +36,11 @@ def pair_exit_origin(pair: "RampPair") -> Vec3:
 def _pair_hop(course: "_Course", spec: "_SegSpec", seg_index: int, prev: "Platform",
               heading: float, d, exit_dist: float, hop_drop: float):
     """Ramp pair and landing slab of a pair descent, or None when a wedge clips."""
-    from ..ramp_pair import PAIR_CROSS_DROP, build_ramp_pair  # ramps: keep this local
+    from ..ramp_pair import (  # ramps: keep this local
+        PAIR_CROSS_DROP,
+        PAIR_EXIT_CLEARANCE,
+        build_ramp_pair,
+    )
     from ..ramps import landing_point
 
     params = course.params
@@ -83,10 +87,10 @@ def _pair_hop(course: "_Course", spec: "_SegSpec", seg_index: int, prev: "Platfo
                                    base_size=course.landing_size)
     landing_half = (candidate_size[0] / 2, candidate_size[1] / 2)
     landing_exit = ray_exit(landing_half, d)
-    # The slab's near edge sits RAMP_EDGE_CLEARANCE past B's ridge far end; the
+    # The slab's near edge sits PAIR_EXIT_CLEARANCE past B's ridge far end; the
     # far end of a pair is one pair_length past the entry edge, not ramp_length.
     shift = _landing_shift(prev, pair.second, landing, landing_half, params,
-                           length=pair.pair_length)
+                           length=pair.pair_length, clearance=PAIR_EXIT_CLEARANCE)
     center = (
         landing[0] + d[0] * (landing_exit + shift),
         landing[1] + d[1] * (landing_exit + shift),

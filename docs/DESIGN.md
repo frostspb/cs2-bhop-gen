@@ -28,14 +28,16 @@ Direction approved 2026-12-19; each item via Approval Gate.
 
 ## Known defects (pre-existing, not caused by the generator features)
 
-- **Push-ascent routes on rare seeds.** A 200-seed sweep per preset (2026-12-20, with and
-  without ramp pairs, same rate) shows the wave generator accepting chains its own
-  validator rejects: `push_exit_blocked` / `push_corridor_blocked` on ~1-3% of seeds
-  (none on easy), and on hard with `count 60` also `softlock`, `finish_unreachable`,
-  `corridor_blocked` plus `TrajectoryError` ("no valid chain after 16 restarts") on ~3/200
-  seeds. The placement rules do not see a later platform over an earlier push exit prism.
-  Fix direction: reject candidates inside the exit prisms of earlier shafts at placement
-  time; add a zero-violation property sweep to the suite.
+- **Push-ascent routes on rare seeds.** The wave generator accepts chains its own
+  validator rejects.  A wide sweep (40 seeds x 3 presets x count 16/24/32/40/60/80,
+  2026-12-20) reports `TrajectoryError` ("no valid chain after 16 restarts") on
+  hard with `count 60`+ only (4/720 cases, was 11/720 at HEAD `bede3a0`).  The
+  validator-code part is FIXED: `_choose_candidate` rejects platforms and ramps
+  inside `_Course.shaft_prisms` (the exit prisms of every shaft committed so far)
+  and `layouts/architecture._chute_corridor_blocked` keeps columns out of chute
+  entry corridors, so the same sweep reports zero violation codes (was
+  `push_exit_blocked` x10, `push_corridor_blocked`, `chute_corridor_blocked`,
+  `corridor_blocked`, `finish_unreachable`, `softlock` x2).
 
 ## Generator (small)
 

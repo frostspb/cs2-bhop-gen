@@ -15,6 +15,7 @@ import random
 import pytest
 
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
+from bhop_gen.geometry.ramp_pair import PAIR_CROSS_GAP
 from bhop_gen.geometry.reachability import check_trajectory
 from bhop_gen.geometry.trajectory import (
     Difficulty,
@@ -104,7 +105,8 @@ def test_plan_ramp_pairs_empty_when_ramps_off() -> None:
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-def test_no_pair_seeds_match_pre_feature_chain(preset: Difficulty, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unplanned_seeds_match_pairless_chain(preset: Difficulty, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a planned pair the map differs from the pairless one by the owed pair only."""
     count = 30
     checked = 0
     for seed in range(40):
@@ -113,17 +115,71 @@ def test_no_pair_seeds_match_pre_feature_chain(preset: Difficulty, monkeypatch: 
         if _plan_ramp_pairs(kinds, specs, params):
             continue  # a pair changes the chain by design; keep it out of this test
         base = generate(params)
-        assert base.ramp_pairs == ()
+        assert base.ramp_pairs, f"{preset.value}/{seed}: the first pair is owed on a 30-platform map"
         with monkeypatch.context() as patch:
             patch.setattr(_waves, "_plan_ramp_pairs", lambda *_args, **_kwargs: ())
+            patch.setattr(_waves, "_pair_due", lambda *_args, **_kwargs: False)
             patched = generate(params)
         assert patched.ramp_pairs == ()
-        assert patched.platforms == base.platforms
-        assert patched.segments == base.segments
-        assert patched.ramps == base.ramps
+        # One owed pair replaces one single ramp; the rest of the chain is the same.
+        assert len(patched.ramps) == len(base.ramps) + len(base.ramp_pairs)
+        assert patched.segments[-1].end == base.segments[-1].end
         checked += 1
 
     assert checked >= 4, f"{preset.value}: only {checked} pair-less seeds found"
+
+
+def test_small_maps_are_not_forced_a_pair() -> None:
+    without = 0
+    for preset in PRESETS:
+        for seed in range(12):
+            traj = generate(TrajectoryParams.for_preset(preset, count=12, seed=seed))
+            without += not traj.ramp_pairs
+    assert without >= 20, f"pairs stopped being rare on 12-platform maps: {without} without"
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_default_sized_maps_carry_one_pair(preset: Difficulty) -> None:
+    # The 2026-12-20 trough widening moved A's ridge off the travel axis, which
+    # freed the fat AABB that used to clip the departure platform: the old
+    # easy/24 residual (seeds 9, 21) is gone, so a 24-platform map always
+    # carries its owed pair too.  32/40 are kept as the larger-map sweep.
+    for count in (24, 32, 40):
+        for seed in range(10):
+            params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+            traj = generate(params)
+            assert traj.ramp_pairs, f"{preset.value}/{count}/{seed}: no pair on a {count}-platform map"
+            # The debt buys at most one extra pair: the planned ones are unchanged.
+            kinds, specs = _planned_plan(params)
+            planned = _plan_ramp_pairs(kinds, specs, params)
+            assert len(traj.ramp_pairs) <= len(planned) + 1
+
+
+@pytest.mark.parametrize("preset", PRESETS)
+def test_pair_landing_slab_keeps_exit_clearance(preset: Difficulty) -> None:
+    from bhop_gen.geometry.ramp_pair import PAIR_EXIT_CLEARANCE
+    from bhop_gen.geometry.trajectory import ray_exit, unit_direction
+
+    for count in (24, 35):
+        for seed in range(6):
+            traj = generate(TrajectoryParams.for_preset(preset, count=count, seed=seed))
+            for index, pair in traj.ramp_pairs:
+                prev, landing = traj.platforms[index], traj.platforms[index + 1]
+                d = unit_direction(pair.second.heading)
+
+                def along(point: tuple[float, float]) -> float:
+                    return (point[0] - prev.center[0]) * d[0] + (point[1] - prev.center[1]) * d[1]
+
+                half = (prev.size[0] / 2, prev.size[1] / 2)
+                wedge_end = ray_exit(half, d) + traj.params.ramp_entry_offset + pair.pair_length
+                near = min(
+                    along((x, y))
+                    for x in (landing.aabb.min[0], landing.aabb.max[0])
+                    for y in (landing.aabb.min[1], landing.aabb.max[1])
+                )
+                assert near - wedge_end == pytest.approx(PAIR_EXIT_CLEARANCE, abs=1e-6), (
+                    f"{preset.value}/{count}/{seed} segment {index}: {near - wedge_end:.1f} u"
+                )
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -155,7 +211,15 @@ def test_pair_seeds_are_clean(preset: Difficulty) -> None:
                     assert min_clearance(wedge.aabb, [platform.aabb]) >= params.clearance, (
                         f"{preset.value}/{seed}: wedge clips platform {platform.index}"
                     )
-            assert not overlap(pair.first.aabb, pair.second.aabb)
+            # The wedges never touch: B's near ridge end sits PAIR_CROSS_GAP past
+            # A's far ridge end along the travel axis. (Their AABBs may overlap:
+            # a rotated wedge's box is fat, the trough bases face each other.)
+            travel = pair.first.ridge_dir
+            a_end = pair.first.vertices()[1]
+            b_start = pair.second.vertices()[0]
+            assert (b_start[0] - a_end[0]) * travel[0] + (b_start[1] - a_end[1]) * travel[1] == (
+                pytest.approx(PAIR_CROSS_GAP, abs=1e-6)
+            )
 
         report = check_trajectory(traj, preset=preset)
         # ``push_exit_blocked`` is a known pre-existing defect (docs/DESIGN.md,

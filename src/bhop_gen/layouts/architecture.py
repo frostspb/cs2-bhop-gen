@@ -231,13 +231,30 @@ def _pair_corridor_blocked(column: Aabb, trajectory: Trajectory) -> bool:
     )
 
 
+def _chute_corridor_blocked(column: Aabb, trajectory: Trajectory) -> bool:
+    """True when ``column`` sits inside a chute entry corridor (the validator's
+    own ``chute_corridor_blocked`` test)."""
+    from bhop_gen.geometry.reachability.check_chutes import (  # noqa: PLC0415 - lazy
+        _entry_corridor,
+    )
+
+    platforms = trajectory.platforms
+    for index, chute in trajectory.chutes:
+        start = trajectory.segments[index].start
+        if not 0 <= start < len(platforms):
+            continue
+        if overlap(_entry_corridor(chute, platforms[start].center[2]), column):
+            return True
+    return False
+
+
 def _column_blocks_route(column: Aabb, trajectory: Trajectory) -> bool:
     """True when a support column obstructs a hop corridor or a push exit.
 
     Reuses the validator's own corridor sweep (:mod:`bhop_gen.geometry.reachability`)
     so a column is rejected exactly when the validator would flag the hop running
     through it (``corridor_blocked`` / ``push_corridor_blocked`` / the secret
-    ``secret_corridor_blocked``), when it stands inside a push exit prism
+    ``secret_corridor_blocked`` / ``chute_corridor_blocked``), when it stands inside a push exit prism
     (``push_exit_blocked``) or when it violates the ramp-pair crossover
     (``ramp_pair_crossover``).  Columns are decorative solids, so one that would
     block a route is simply not emitted.
@@ -247,6 +264,7 @@ def _column_blocks_route(column: Aabb, trajectory: Trajectory) -> bool:
         or _hop_corridor_blocked(column, trajectory)
         or _secret_corridor_blocked(column, trajectory)
         or _pair_corridor_blocked(column, trajectory)
+        or _chute_corridor_blocked(column, trajectory)
     )
 
 

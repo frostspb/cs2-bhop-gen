@@ -144,10 +144,12 @@ def _landing_shift(
     landing_half: Vec2,
     params: TrajectoryParams,
     length: float | None = None,
+    clearance: float | None = None,
 ) -> float:
     """Forward offset of the landing slab centre past the ballistic landing point.
 
-    The slab's nearest corner must stay at least ``RAMP_EDGE_CLEARANCE`` beyond
+    The slab's nearest corner must stay at least ``clearance`` (default
+    ``RAMP_EDGE_CLEARANCE``; a pair passes ``PAIR_EXIT_CLEARANCE``) beyond
     the wedge far end (so the rider exits the ridge cleanly) while the ballistic
     landing point sits at least ``RAMP_LANDING_MARGIN`` inside the slab.  The
     centre is placed so the near corner is exactly at
@@ -162,7 +164,8 @@ def _landing_shift(
     along = (landing[0] - prev.center[0]) * d[0] + (landing[1] - prev.center[1]) * d[1]
     support = abs(d[0]) * landing_half[0] + abs(d[1]) * landing_half[1]
     landing_exit = ray_exit(landing_half, d)
-    return end + RAMP_EDGE_CLEARANCE - along + support - landing_exit
+    edge = RAMP_EDGE_CLEARANCE if clearance is None else clearance
+    return end + edge - along + support - landing_exit
 
 
 def _cross_tier_ok(

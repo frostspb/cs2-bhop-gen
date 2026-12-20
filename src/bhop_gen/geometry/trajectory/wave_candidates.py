@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from typing import Sequence, Tuple
 
 from ..aabb import Aabb, min_clearance, overlap
 from ..ballistics import push_arc_hit, push_solution, solve_push
@@ -203,8 +204,16 @@ def _choose_candidate(
     ramps,
     shafts,
     params: TrajectoryParams,
+    shaft_prisms: Sequence[Tuple[int, Aabb]] = (),
 ) -> tuple[Platform, Aabb | None] | None:
-    """First option clear of every solid (clearance, cross-tier, shaft exit prism)."""
+    """First option clear of every solid (clearance, cross-tier, shaft exit prism).
+
+    ``shaft_prisms`` holds the exit prisms of the push shafts committed so far.
+    They are reserved for the whole run: the prism of a shaft reaches
+    ``PUSH_EXIT_CLEARANCE_Z`` above its receiver top, so a later platform or ramp
+    inside it would block the launch (``push_exit_blocked``); the placement rules
+    must see them, not just the shaft column.
+    """
     earlier_platforms = [p.aabb for p in chain[:-1]]
     earlier_ramps = [ramp.aabb for _, ramp in ramps]
 
@@ -228,6 +237,12 @@ def _choose_candidate(
         ):
             continue
         if any(overlap(candidate.aabb, other) for _, other in shafts):
+            continue
+        if candidate_ramp is not None and any(
+            overlap(candidate_ramp.aabb, prism) for _, prism in shaft_prisms
+        ):
+            continue
+        if any(overlap(candidate.aabb, prism) for _, prism in shaft_prisms):
             continue
         if shaft is not None and not _shaft_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts):
             continue

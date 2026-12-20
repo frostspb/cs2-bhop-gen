@@ -33,6 +33,7 @@ class _Course:
     ramp_entries: list[tuple[int, object, int]] = field(default_factory=list)
     platform_tiers: list[int] = field(default_factory=list)
     shafts: list[tuple[int, Aabb]] = field(default_factory=list)
+    shaft_prisms: list[tuple[int, Aabb]] = field(default_factory=list)
     yaw_sign: int = 0
     yaw_run: int = 0
 

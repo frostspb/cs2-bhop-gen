@@ -18,6 +18,7 @@ from functools import lru_cache
 from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.ballistics import RAMP_LANDING_MARGIN
 from bhop_gen.geometry.ramp_pair import (
+    PAIR_CROSS_GAP,
     PAIR_LATERAL_SPEED_MAX,
     RampPair,
     _ridge_top_end,
@@ -36,8 +37,12 @@ PRESET = "medium"
 COUNT = 30
 SEED_SEARCH = 40
 
-LATERAL_DROP = 36.0           # lowers A's ridge top, shrinking the crossover fall
-FACE_OFFSET = 16.0            # shifts B towards the crossover point along its base
+#: Lowers A's ridge top: the crossover fall shrinks, so the fixed lateral
+#: displacement PAIR_LATERAL_SHIFT is covered in less time and v_lat rises.
+LATERAL_DROP = 104.0
+#: Shifts B along its base, i.e. towards the crossover point, eating the margin
+#: the point keeps from B's ridge line.
+FACE_OFFSET = 48.0
 LANDING_SIZE = (128.0, 128.0, 64.0)
 LANDING_TARGET_MARGIN = 10.0  # XY margin the narrowed slab leaves the landing point
 
@@ -117,8 +122,8 @@ def _with_pair(trajectory: Trajectory, index: int, pair: RampPair) -> Trajectory
 
 def test_generated_pair_trajectory_is_completely_clean() -> None:
     trajectory, index, pair = _first_case()
-    assert pair.first.side == 1, "pair first wedge must be side +1"
-    assert pair.second.side == -1, "pair second wedge must be side -1"
+    assert pair.first.side == -1, "pair first wedge must be side -1 (trough wall outside)"
+    assert pair.second.side == 1, "pair second wedge must be side +1 (trough wall outside)"
 
     report = check_trajectory(trajectory, preset=PRESET)
     assert report.ok, report.lines()
@@ -134,8 +139,17 @@ def test_lateral_speed_flags_a_shallow_crossover() -> None:
     assert _findings(trajectory, index) == {}, "control must be clean"
 
     # Lowering A's ridge top shortens the ballistic fall, so the constant lateral
-    # displacement PAIR_LATERAL_SHIFT is covered in less time: v_lat rises.
-    shallow = RampPair(first=_ramp(pair.first, dz=-LATERAL_DROP), second=pair.second)
+    # displacement |PAIR_LATERAL_SHIFT| is covered in less time: v_lat rises.
+    # A is also pushed PAIR_CROSS_GAP forward, up to B's near ridge end, so the
+    # short hop still lands well inside B's face and only the speed rule fires.
+    travel = pair.first.ridge_dir
+    low = _ramp(
+        pair.first,
+        dx=travel[0] * PAIR_CROSS_GAP,
+        dy=travel[1] * PAIR_CROSS_GAP,
+        dz=-LATERAL_DROP,
+    )
+    shallow = RampPair(first=low, second=pair.second)
     findings = _findings(_with_pair(trajectory, index, shallow), index)
     assert set(findings) == {"ramp_pair_lateral_speed"}, set(findings)
 
@@ -156,7 +170,7 @@ def test_face_margin_flags_a_wedge_shifted_into_the_landing_path() -> None:
     trajectory, index, pair = _first_case(min_landing_margin=floor)
     assert _findings(trajectory, index) == {}, "control must be clean"
 
-    bx, by = pair.second.base_dir  # base_dir points from B's ridge towards the crossover
+    bx, by = pair.second.base_dir  # base_dir points from B's ridge towards the crossover point
     moved = RampPair(
         first=pair.first,
         second=_ramp(pair.second, dx=bx * FACE_OFFSET, dy=by * FACE_OFFSET),

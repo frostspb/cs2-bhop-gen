@@ -11,9 +11,20 @@ from .steer import _sample_turn
 
 
 def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
-                 rides_ramp, yaw_sign: int, yaw_run: int):
+                 rides_ramp, yaw_sign: int, yaw_run: int, is_pair: bool = False):
     """Sample ``(drop, turn, gap)`` for a descent hop, or None to retry."""
-    if rides_ramp:
+    if is_pair:
+        # A pair exits at the two-wedge speed and owes PAIR_EXIT_CLEARANCE past
+        # its second wedge, so its own floor replaces the single-ramp one.
+        from ..ramp_pair import (  # ramp_pair imports ramps: keep this local
+            PAIR_EXIT_BOOST,
+            PAIR_EXIT_CLEARANCE,
+        )
+
+        pair_floor = _min_ramp_drop(params, PAIR_EXIT_CLEARANCE,
+                                    params.ramp_entry_speed * PAIR_EXIT_BOOST)
+        drop_lo = min(max(params.drop[0], 0.0, pair_floor), params.drop[1])
+    elif rides_ramp:
         drop_lo = min(max(params.drop[0], 0.0, _min_ramp_drop(params)), params.drop[1])
     else:
         drop_lo = params.drop[0]

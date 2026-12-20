@@ -274,4 +274,45 @@
 - Lessons: the AABB of a rotated chute is fat -> `overlap` / `_ramp_neighbour_ok` rejected every candidate. Fixed by `Chute.footprint_distance` (oriented slab rectangle vs platform AABB) against `prev` and by exempting the by-design abutting receiver from the wedge-neighbour rules.
 - `reachability/check_chutes.py`: `chute_curb_geometry`, `chute_exit_misaligned`, `chute_exit_speed` (horizontal cap 320 u/s), `chute_corridor_blocked` (own chute skipped by identity). No `chute_*` violation in a 60-seed sweep x 3 presets x count 24/31/35.
 - Emission: `layouts/chutes.py` (3 meshes per chute). Tests: `tests/test_chute.py` (13); mesh-count formulas in 5 test files `+ 3 * len(chutes)`; `test_pair_seeds_are_clean` now ignores the known pre-existing `push_exit_blocked` (60-seed sweep, hard/35: 3 bad seeds with chutes vs 4 without). Suite 415 passed, `ruff check src tests` clean. Snapshot re-pinned: 24 of 30 `.vmap` changed = exactly the seeds with chutes, `params/*` identical.
-- Open, playtest only: slide model vs real Source 2 friction on a 45-55 deg face; curbs rise up to +40 u beside the entry edge; no map with chutes compiled yet.
+- Open, playtest only: slide model vs real Source 2 friction on a 45-55 deg face; curbs rise up to +40 u beside the entry edge.
+- `bhop_chute_v1` compiled (medium, count 24, seed 0, 3 chutes): reachability OK, 44 compiled / 0 failed, 1257 s, published to `game/csgo/maps`. Playtest pending (needs CS2 launch approval).
+
+## 2026-12-20 - Ramp-pair trough (widened), guaranteed first pair, shaft prism reservation (playtest fix)
+
+- Playtest read #1: the pair wedges were inside out (vertical wall towards the travel axis,
+  surf face outward) and B's sharp ridge end abutted the landing slab.
+- Playtest read #2: with the wedges turned about their own ridge lines both high ridges sat
+  next to the axis and the two surf faces crossed like an X.
+- `geometry/ramp_pair.py`: the two wedges now form a symmetric trough about the travel axis -
+  A's ridge is `PAIR_RIDGE_GAP / 2` to the LEFT, B's the same to the RIGHT, and both bases
+  look towards the axis. `PAIR_RIDGE_GAP` 32 -> 256 (= 2 x `ramp_base_width`), so the two
+  base edges meet exactly on the axis and the faces never cross. A shorter gap overlaps and
+  re-creates the X: a wedge of base 128 u needs at least 256 u of ridge gap.
+- Crossover retargeted to the middle of B's face: `PAIR_LATERAL_SHIFT` -32 -> +192 (the rider
+  launches from A's ridge on the left and crosses to `p = PAIR_RIDGE_GAP - shift` = 64 u down
+  B's face). `PAIR_LATERAL_SPEED_MAX` 200 -> 400 (the wide trough needs ~370 u/s; the old 200
+  dated from the 32 u shift).
+- Exit gap: `PAIR_EXIT_CLEARANCE` 64 -> 96 and `PAIR_EXIT_BOOST` = BOOST^2 (1.21) -> 1.39
+  (per-wedge ~1.18). The pair drop floor at 96 u is 63.3/66.8/65.2 u (easy/medium/hard),
+  under `drop[1]` on every preset; 96 u with BOOST^2 is infeasible on easy (floor 83.5 u >
+  64) and 112 u on medium too, hence the higher exit speed. New keyword params:
+  `_landing_shift(clearance=)`, `_ramp_landing_threshold(clearance=)`,
+  `_min_ramp_drop(clearance=, speed=)`; singles are untouched.
+- Guaranteed first pair: `PAIR_MIN_MAP_COUNT` 24 and `waves._pair_due` - until a course
+  commits its first pair, every ramp descent segment tries a pair first and degrades to the
+  single ramp (planned pairs unchanged, so pairs stay rare). 60-seed sweep x 3 presets x
+  count 24/60: 359/359 maps carry a pair and 774 pairs (was 356/358 and 769 with the narrow
+  trough, 241/468 before the fix). The old residual (easy/24 seeds 9 and 21) is gone: moving
+  A's ridge off the axis frees the fat AABB that used to clip the departure platform.
+- Pre-existing defects surfaced by the chain shift, fixed for real:
+  (a) `_Course.shaft_prisms` + `_choose_candidate` rejects platforms and ramps inside the
+  exit prisms of earlier push shafts - the fix direction recorded in `docs/DESIGN.md`;
+  (b) `layouts/architecture._chute_corridor_blocked` keeps support columns out of chute
+  entry corridors. Wide sweep (40 seeds x 3 presets x count 16-80): zero violation codes
+  (HEAD `bede3a0` had 15) and 4 `TrajectoryError` on hard/count 60+ (HEAD had 11).
+- Lesson: the AABB of a rotated wedge is fat - the two trough wedges overlap as boxes at
+  ~45 degree headings, so `test_pair_seeds_are_clean` asserts the oriented gap along the
+  travel axis (`pair.first.vertices()[1]` -> `pair.second.vertices()[0]`).
+- Snapshot re-pinned: 30 of 30 `.vmap` hashes changed (every map carries the trough),
+  `params/*` identical. Tests: `test_ramp_pair*`, `test_ramp_pair_integration`,
+  `test_reachability_features` updated; ruff clean, 422 passed. No map compiles, no playtest.

@@ -255,18 +255,20 @@ def _fit_drop_to_gap(
     return new_drop, gap
 
 
-def _ramp_landing_threshold(params: TrajectoryParams) -> float:
+def _ramp_landing_threshold(params: TrajectoryParams,
+                            clearance: float = RAMP_EDGE_CLEARANCE) -> float:
     """Worst-case ballistic landing distance past the wedge far end.
 
     The landing slab is an axis-aligned rectangle of half size
     ``platform_size * landing_scale / 2`` and the validator needs the ballistic
     landing point at least ``RAMP_LANDING_MARGIN`` inside it while its nearest
-    corner stays ``RAMP_EDGE_CLEARANCE`` past the wedge far end.  For a travel
+    corner stays ``clearance`` (``RAMP_EDGE_CLEARANCE`` for a single ramp) past
+    the wedge far end.  For a travel
     direction ``(cos t, sin t)`` the platform centre sits
-    ``s = RAMP_EDGE_CLEARANCE - (landing - wedge_end) + support`` past the
+    ``s = clearance - (landing - wedge_end) + support`` past the
     landing point (``support`` is the slab's XY half extent along ``t``) and the
     margin is ``h - |dir| * s``, so the landing point must be at least
-    ``RAMP_EDGE_CLEARANCE + support - s_max`` past the wedge end with
+    ``clearance + support - s_max`` past the wedge end with
     ``s_max = min((hx - margin) / |dx|, (hy - margin) / |dy|)``.  This returns
     the maximum of that bound over ``t`` (about 25 degrees).
     """
@@ -281,23 +283,26 @@ def _ramp_landing_threshold(params: TrajectoryParams) -> float:
             (hx - RAMP_LANDING_MARGIN) / dx if dx > 1e-9 else float("inf"),
             (hy - RAMP_LANDING_MARGIN) / dy if dy > 1e-9 else float("inf"),
         )
-        best = max(best, RAMP_EDGE_CLEARANCE + support - s_max)
+        best = max(best, clearance + support - s_max)
     return best + 1.0  # 1 u of slack against floating-point rounding
 
 
-def _min_ramp_drop(params: TrajectoryParams) -> float:
+def _min_ramp_drop(params: TrajectoryParams, clearance: float = RAMP_EDGE_CLEARANCE,
+                   speed: float | None = None) -> float:
     """Minimum drop of a surf-ramp segment so its landing slab clears the wedge.
 
-    The rider leaves the ridge top with the horizontal exit speed
-    ``ramp_entry_speed * BOOST`` and falls ``drop``, so the ballistic landing
-    point is ``v_h * sqrt(2 * drop / g)`` past the wedge far end.  It must reach
-    :func:`_ramp_landing_threshold`, otherwise the landing slab cannot keep both
-    the edge clearance and the 24 u landing margin the validator requires.
+    The rider leaves the ridge top with the horizontal exit speed ``speed``
+    (default ``ramp_entry_speed * BOOST``) and falls ``drop``, so the ballistic
+    landing point is ``v_h * sqrt(2 * drop / g)`` past the wedge far end.  It
+    must reach :func:`_ramp_landing_threshold` for ``clearance``, otherwise the
+    landing slab cannot keep both the edge clearance and the 24 u landing
+    margin the validator requires.  A pair passes ``PAIR_EXIT_CLEARANCE`` and
+    its two-wedge exit speed.
     """
     from ..ramps import BOOST, GRAVITY  # ramps imports this module: keep this local
 
-    v_h = params.ramp_entry_speed * BOOST
-    return GRAVITY / 2.0 * (_ramp_landing_threshold(params) / v_h) ** 2
+    v_h = params.ramp_entry_speed * BOOST if speed is None else speed
+    return GRAVITY / 2.0 * (_ramp_landing_threshold(params, clearance) / v_h) ** 2
 
 
 def _deck_state_fits(
