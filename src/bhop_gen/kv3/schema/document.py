@@ -6,7 +6,8 @@ import copy
 from collections import Counter
 
 from bhop_gen.geometry.mesh import Box, scale_box
-from bhop_gen.geometry.ramps import SurfRamp, wedge_mesh
+from bhop_gen.geometry.ramps import SurfRamp
+from bhop_gen.geometry.wedge_mesh import wedge_mesh
 from bhop_gen.kv3 import Attr, Element, clone, parse, walk
 from bhop_gen.kv3 import dump as kv3_dump
 

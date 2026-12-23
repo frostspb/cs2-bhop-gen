@@ -165,23 +165,26 @@ def test_day_is_template_and_theme_values() -> None:
 def test_day_output_matches_pre_stage_3_4_anchor() -> None:
     """Masked day dumps are byte-identical to the output before Stage 3.4."""
     anchors = [
-        ("linear_default", build_document(5, 0, 0), "a4a00278236629c074a966cf4170d636fc91ff74448e56d07afd81ce4945f4d6"),
+        ("linear_default", build_document(5, 0, 0), "b92d66bd0412bd104a92ab3d40b00371bee6c1bb53ceffc0bf0e9149fc81150a"),
         # All four anchors re-pinned 2026-12-20 for the bhop cvar chain: every map
         # now carries logic_auto + point_servercommand (7 OnMapSpawn links).
         # traj_default re-anchored 2026-12-19 (safety trigger spans the whole base
         # slab) and again the same day for the push lab port: push zones are now
         # 64 u tall, spawnflags 4225, triggeronstarttouch 1, speed * 1.10; and 2026-12-20
         # for the ground slot: the base slab takes a per-seed theme variant.
-        ("traj_default", build_document(12, 1, 4), "1046ec8cc60edc309d91664709d1c8294a57660444bfde572c2b1d798f1d696e"),
+        # Re-pinned 2026-12-23: preset gap/drop lower bounds; platform materials
+        # now alternate base / base_alt (linear anchors; traj_default both);
+        # again for the first-gap floor (DEFAULT_FIRST_GAP_MIN = 48).
+        ("traj_default", build_document(12, 1, 4), "a34970d5547f19897b2e22e3f8227862b7af5759b57d6aeee31bdb8ef23a7504"),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),
-            "097f59d3d4e628903e3f3cad9aff0b3fbe73a29521a5e0abbe1a1d26f9cfba98",
+            "fe70c9c28369d6b5fd92be4a3bab89010eaba4543c0f6bd4aef22949929a005a",
         ),
         (
             "linear_greybox",
             build_document(5, 0, 0, theme="greybox_dev"),
-            "feb1d7cdb41365e46f25697f1d82afddbf1a4602548faf0506fd21302cdbfc04",
+            "a33ffca98f0cb4e5ac8c01e83b69fce8da0e11a5e8fb83b0d25af65bd743bb63",
         ),
     ]
     for name, document, expected in anchors:

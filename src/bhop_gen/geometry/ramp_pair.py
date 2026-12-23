@@ -1,18 +1,22 @@
 """Mirrored surf ramp pairs: two opposed wedges with an airborne crossover.
 
 The rider enters wedge A (``side=-1``, ridge ``PAIR_RIDGE_GAP / 2`` to the LEFT
-of the travel axis), leaves its ridge top end, flies forward and to the right
-across the trough onto the face of the mirrored wedge B (``side=+1``, ridge top
-``PAIR_CROSS_DROP`` lower and ``PAIR_RIDGE_GAP / 2`` to the RIGHT of the axis),
-rides B, and exits at B's ridge end.  Both wedges form a trough: the vertical
-walls are on the outside, the surf faces look towards the travel axis and their
-low base edges meet exactly on it.  Each wedge is the single-ramp wedge turned
-180 degrees about its own ridge line, so the ridge lines (entry, crossover,
-exit) are those of the single ramp.
-``PAIR_RIDGE_GAP`` is ``2 * ramp_base_width``: the two base edges touch on the
-axis and the faces never cross (a shorter gap overlaps and forms an X).
-Lateral motion during the crossover is modelled as constant velocity (a
-placeholder, like ``BOOST``, tuned in game): ``v_lat = PAIR_LATERAL_SHIFT / t``.
+of the travel axis), crosses over onto the face of the mirrored wedge B
+(``side=+1``, ridge top ``PAIR_CROSS_DROP`` lower and ``PAIR_RIDGE_GAP / 2`` to
+the RIGHT of the axis), rides B, and exits at B's ridge end.  Both wedges form a
+trough: the vertical walls are on the outside, the surf faces look towards the
+travel axis and their low base edges sit ``PAIR_BASE_GAP`` apart (zero: they
+touch on the axis).  Each wedge is the single-ramp wedge turned 180 degrees
+about its own ridge line, so the ridge lines (entry, crossover, exit) are those
+of the single ramp.
+The wedges are ``PAIR_WEDGE_LENGTH`` long and overlap longitudinally by
+``PAIR_OVERLAP``: B starts at ``L * (1 - PAIR_OVERLAP)`` along A, so A's middle
+aligns with B's near end and A's far end sits at B's middle.
+``PAIR_RIDGE_GAP`` is ``2 * ramp_base_width + PAIR_BASE_GAP``: the two base
+edges touch on the axis and the faces never cross (a shorter gap overlaps and
+forms an X).  Lateral motion during the crossover is modelled as constant
+velocity (a placeholder, like ``BOOST``, tuned in game):
+``v_lat = PAIR_LATERAL_SHIFT / t``.
 """
 
 from __future__ import annotations
@@ -23,10 +27,12 @@ from math import hypot, radians, tan
 from .aabb import Aabb, Vec2, Vec3
 from .ramps import BOOST, SurfRamp, flight_time
 
-PAIR_PROB: float = 0.14            # share of ramp segments planned as pairs
-PAIR_CROSS_GAP: float = 64.0       # along-travel gap between A far end and B near end
+PAIR_WEDGE_LENGTH: float = 448.0   # along-travel length of each wedge
+PAIR_OVERLAP: float = 0.375        # longitudinal overlap share of A and B
+PAIR_BASE_GAP: float = 0.0         # lateral gap between the two base edges on the axis
+PAIR_CROSS_GAP: float = -PAIR_WEDGE_LENGTH * PAIR_OVERLAP  # B near end vs A far end (derived)
 PAIR_CROSS_DROP: float = 32.0      # B ridge top below A ridge top
-PAIR_RIDGE_GAP: float = 256.0      # ridge-to-ridge lateral gap (2 x ramp_base_width)
+PAIR_RIDGE_GAP: float = 256.0      # ridge-to-ridge lateral gap (2 x ramp_base_width + PAIR_BASE_GAP)
 PAIR_LATERAL_SHIFT: float = 192.0  # rightward rider displacement during the crossover
 PAIR_LATERAL_SPEED_MAX: float = 400.0  # validator cap on the crossover lateral speed (actual ~370)
 PAIR_EXIT_CLEARANCE: float = 96.0    # free run between B's far end and the landing slab near edge
@@ -71,12 +77,21 @@ def _ridge_top_end(ramp: SurfRamp) -> Vec3:
     )
 
 
-def pair_wedge_length(ramp_length: float) -> float:
-    """Length of each pair wedge: half of a single-ramp ``ramp_length``."""
-    if not ramp_length > 0:
-        raise ValueError(f"ramp_length must be positive, got {ramp_length!r}")
+def _ridge_top_mid(ramp: SurfRamp) -> Vec3:
+    """World point at the middle of the ridge line at ridge-top height."""
+    bx, by = ramp.base_dir
+    cx, cy, cz = ramp.center
+    half_w = ramp.base_width / 2.0
+    return (
+        cx - bx * half_w,
+        cy - by * half_w,
+        cz + ramp.height / 2.0,
+    )
 
-    return ramp_length / 2.0
+
+def pair_wedge_length() -> float:
+    """Length of each pair wedge: ``PAIR_WEDGE_LENGTH``."""
+    return PAIR_WEDGE_LENGTH
 
 
 @dataclass(frozen=True)
@@ -104,7 +119,7 @@ class RampPair:
 
     @property
     def pair_length(self) -> float:
-        """Along-travel span from A near end to B far end: ``L + gap + L``."""
+        """Along-travel span from A near end to B far end: ``L + cross gap + L``."""
         return self.first.length + PAIR_CROSS_GAP + self.second.length
 
     def exit_point(self) -> Vec3:
@@ -119,10 +134,12 @@ class RampPair:
         """
         return self.second.exit_velocity(entry_speed, boost=PAIR_EXIT_BOOST)
 
-    def crossover(self, entry_speed: float) -> Crossover:
-        """Analytic crossover from A's ridge end onto the face of B.
+    def crossover(self, entry_speed: float, launch: str = "mid") -> Crossover:
+        """Analytic crossover from A's ridge top onto the face of B.
 
-        The rider launches from A's ridge top end with horizontal forward speed
+        ``launch`` picks the launch point on A's ridge top: ``"mid"`` is the
+        middle of A (the start of the overlap window) and ``"late"`` is A's far
+        end.  The rider launches with horizontal forward speed
         ``entry_speed * BOOST`` and constant lateral speed
         ``PAIR_LATERAL_SHIFT / t`` and lands ``p = PAIR_RIDGE_GAP -
         PAIR_LATERAL_SHIFT`` down B's face from B's ridge line (towards B's
@@ -130,7 +147,12 @@ class RampPair:
         half way down the face (``p = 64``).  Lateral motion is a
         constant-velocity placeholder.
         """
-        origin = _ridge_top_end(self.first)
+        if launch == "mid":
+            origin = _ridge_top_mid(self.first)
+        elif launch == "late":
+            origin = _ridge_top_end(self.first)
+        else:
+            raise ValueError(f"launch must be 'mid' or 'late', got {launch!r}")
         d = self.first.ridge_dir
         r = _right_of(d)
         p = PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT
@@ -151,15 +173,14 @@ class RampPair:
             time=time,
         )
 
-    def corridor_aabb(self, entry_speed: float) -> Aabb:
-        """Bounding box of the airborne crossover corridor.
+    def corridor_aabb(self, entry_speed: float, launch: str = "mid") -> Aabb:
+        """Bounding box of the airborne crossover corridor of one ``launch``.
 
-        Spans from A's ridge-top far end (the launch) to the landing point on
+        Spans from the launch point on A's ridge top to the landing point on
         B's face, the exact box the ``ramp_pair_crossover`` validator sweeps.
         """
-        return Aabb.from_points(
-            [_ridge_top_end(self.first), self.crossover(entry_speed).point]
-        )
+        origin = _ridge_top_mid(self.first) if launch == "mid" else _ridge_top_end(self.first)
+        return Aabb.from_points([origin, self.crossover(entry_speed, launch).point])
 
 
 def build_ramp_pair(
@@ -168,7 +189,6 @@ def build_ramp_pair(
     d: Vec2,
     exit_xy: Vec2,
     entry_offset: float,
-    ramp_length: float,
     base_width: float,
     slope_deg: float,
 ) -> RampPair:
@@ -177,10 +197,11 @@ def build_ramp_pair(
     A's ridge sits ``PAIR_RIDGE_GAP / 2`` to the left of the travel axis, B's
     ``PAIR_RIDGE_GAP / 2`` to the right; each wedge extends its base towards the
     axis, so the box centre sits ``base_width / 2`` *past* the ridge line, in
-    the direction of ``base_dir``, and the two base edges meet on the axis.
+    the direction of ``base_dir``, and the two base edges sit ``PAIR_BASE_GAP``
+    apart on the axis.  B starts ``L * (1 - PAIR_OVERLAP)`` along A.
     """
     d = _unit_travel(d)
-    wedge_length = pair_wedge_length(ramp_length)
+    wedge_length = PAIR_WEDGE_LENGTH
     if not base_width > 0:
         raise ValueError(f"base_width must be positive, got {base_width!r}")
 
@@ -207,7 +228,7 @@ def build_ramp_pair(
         side=-1,
     )
 
-    b_along = entry_offset + wedge_length + PAIR_CROSS_GAP + wedge_length / 2.0
+    b_along = entry_offset + wedge_length * (1.0 - PAIR_OVERLAP) + wedge_length / 2.0
     second = SurfRamp(
         center=wedge_center(b_along, half_gap, prev_top - PAIR_CROSS_DROP, 1),
         length=wedge_length,

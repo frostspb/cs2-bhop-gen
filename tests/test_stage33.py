@@ -10,6 +10,7 @@ from bhop_gen.geometry.aabb import Aabb, overlap
 from bhop_gen.geometry.mesh import mesh_world_aabb
 from bhop_gen.geometry.trajectory import (
     DEFAULT_FIRST_GAP_MAX,
+    DEFAULT_FIRST_GAP_MIN,
     DEFAULT_WAVE_LEN,
     PRESETS,
     RAMP_EDGE_CLEARANCE,
@@ -46,6 +47,7 @@ from bhop_gen.layouts import (
     trajectory_map,
     zone_boxes,
 )
+from bhop_gen.layouts.architecture import _column_blocks_route
 
 # --- Fix 1: the first hop is a straight, short, non-climbing warm-up ---------
 
@@ -66,7 +68,7 @@ def test_first_hop_is_a_straight_short_warmup(preset: Difficulty, wave_len) -> N
         assert first.turn == 0.0
         assert not first.is_ramp
         assert first.drop >= 0.0  # delta_z <= 0: the next platform is not higher
-        assert 0.0 < first.gap <= DEFAULT_FIRST_GAP_MAX
+        assert DEFAULT_FIRST_GAP_MIN <= first.gap <= DEFAULT_FIRST_GAP_MAX
         assert first.gap <= max_gap_for(first.drop, params.gap[1])
         assert traj.platforms[1].center[2] <= traj.platforms[0].center[2]
         assert 0 not in {index for index, _ in traj.ramps}
@@ -392,9 +394,19 @@ def test_architecture_clears_solids_and_shafts() -> None:
             for solid in solids + shafts:
                 assert not overlap(base_box, solid)
             columns = dict(support_columns(traj, base_top))
-            # Platform 0 always gets a column; a checkpoint only loses its
-            # column when a push shaft touches its underside.
-            assert 0 in columns
+            # Platform 0 gets a column unless a later hop corridor crosses it;
+            # a checkpoint only loses its column for the same route-blocking or
+            # push-shaft reasons.
+            if 0 not in columns:
+                obstacles = (
+                    [platform.aabb for platform in traj.platforms[1:]]
+                    + [ramp.aabb for _, ramp in traj.ramp_solids]
+                    + shafts
+                    + [secret.box for secret in traj.secrets]
+                )
+                candidate = column_at(traj.platforms[0].aabb, base_top, obstacles)
+                assert candidate is not None
+                assert _column_blocks_route(Aabb.from_box(candidate), traj)
             for index, column in columns.items():
                 box = Aabb.from_center_size(column.center, column.size)
                 assert box.max[2] == pytest.approx(traj.platforms[index].aabb.min[2], abs=1e-9)

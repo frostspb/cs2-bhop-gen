@@ -53,7 +53,6 @@ def _pair_hop(course: "_Course", spec: "_SegSpec", seg_index: int, prev: "Platfo
             prev.center[1] + d[1] * exit_dist,
         ),
         entry_offset=params.ramp_entry_offset,
-        ramp_length=params.ramp_length,
         base_width=params.ramp_base_width,
         slope_deg=params.ramp_slope,
     )

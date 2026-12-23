@@ -14,6 +14,7 @@ from bhop_gen.geometry.trajectory import (
     ASCENT_SHAFT_SIZE,
     CLEARANCE_Z_MAX,
     CLEARANCE_Z_MIN,
+    DEFAULT_FIRST_GAP_MIN,
     DEFAULT_WAVE_LEN,
     PUSH_EXIT_GAP,
     PUSH_GAP_STEP,
@@ -349,8 +350,10 @@ def test_waves_off_is_identical_to_previous_output() -> None:
             len(traj.ramps),
         )
     )
+    # Re-pinned 2026-12-23: preset gap/drop lower bounds (144/192, 48/96);
+    # again for the first-gap floor (DEFAULT_FIRST_GAP_MIN = 48).
     assert hashlib.sha256(canonical.encode()).hexdigest() == (
-        "1fd452e29f5d2475fc7f0838506acd5ad9dc390b64e0b2a7a91db45fc3e6d6f4"
+        "398be1f7c47b61d0f918f17b423913c1619646c3e2801a7149efd4f22ca82e7c"
     )
     assert traj.tiers == ()
     assert traj.ascents == ()
@@ -393,7 +396,7 @@ def test_negative_drop_needs_allow_uphill() -> None:
     # The straight warm-up hop off platform 0 is forced non-uphill and short.
     first = traj.segments[0]
     assert first.drop >= 0.0
-    assert 0.0 < first.gap <= params.first_gap_max
+    assert DEFAULT_FIRST_GAP_MIN <= first.gap <= params.first_gap_max
     for segment in traj.segments[1:]:
         assert params.drop[0] <= segment.drop <= params.drop[1] < 0
         # An uphill hop cannot reach gap[0], so it aims at the lower half instead.
@@ -466,7 +469,7 @@ def test_bounds_and_trajectory_map_smoke() -> None:
         # Each mirrored surf ramp pair is emitted as two separate world meshes.
         + 2 * len(traj.ramp_pairs)
         # Each chute is emitted as three separate world meshes.
-        + 3 * len(traj.chutes)
+        + 2 * len(traj.chutes)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

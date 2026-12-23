@@ -1,63 +1,67 @@
-"""Chute descent: a sloped surf slab flanked by two raised curb wedges.
+"""Chute descent: a V-shaped trough of two opposed pitched surf wedges.
 
-The chute is a U-shaped slide assembled from three :class:`SurfRamp` wedges
-turned "ridge across the travel direction": every wedge's ridge line is
-perpendicular to the travel unit vector ``d`` and its surf face descends along
-``d`` towards the base line, the drop-off edge at the far end.  The slab spans
-the full chute width; the two curbs are narrow raised rails on either side,
-``CHUTE_CURB_HEIGHT`` above the slab face, that keep the rider in.
+The trough is assembled from two :class:`SurfRamp` wedges whose ridges run
+parallel to the travel direction at ``+/- CHUTE_WIDTH / 2`` from the travel
+axis and whose base edges meet on the axis (a ``\\ /`` valley).  Both wedges
+are pitched longitudinally so the ridge tops at the entry end sit flush with
+the upper platform top and the valley line descends ``CHUTE_DROP`` over
+``CHUTE_LENGTH`` of horizontal travel.
 
-``SurfRamp`` defines ``ridge_dir = unit_direction(heading)`` and
-``base_dir = side * (-ry, rx)``, the face descending towards ``base_dir``.  A
-wedge whose face descends along ``d`` therefore uses ``side = +1`` and
-``heading = atan2(-d.x, d.y)``: the ridge runs across ``d`` and ``base_dir == d``.
+The pitch follows from the preset lateral slope: the lateral height is
+``h = CHUTE_WEDGE_WIDTH * tan(slope_deg)``; a rigid pitch ``p`` drops the far
+ridge end by ``CHUTE_LENGTH * tan(p)`` and shrinks the lateral drop to
+``h * cos(p)``.  Setting the horizontal ridge run to ``CHUTE_LENGTH`` and the
+total drop to ``CHUTE_DROP`` solves
+``CHUTE_LENGTH * tan(p) + h * cos(p) = CHUTE_DROP``: ``p = 10.42480 deg`` at
+50 deg (``h = 152.544``) and ``p = 9.29973 deg`` at 52 deg (``h = 163.833``).
+The ridge-line drop ``CHUTE_LENGTH * tan(p)`` (105.97 u at 50 deg) is the only
+drop along travel; the rest is the lateral height of the face.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from math import atan2, cos, degrees, hypot, radians, sin, sqrt, tan
 
 from .aabb import Aabb, Vec2, Vec3
 from .ballistics import SV_GRAVITY
 from .ramps import SLOPE_MAX, SLOPE_MIN, SurfRamp, unit_direction
 
-CHUTE_WIDTH: float = 128.0       # slab width across the travel direction (= wedge length)
-CHUTE_CURB_WIDTH: float = 16.0   # curb rail width across the travel direction
-CHUTE_CURB_HEIGHT: float = 24.0  # curb face rise above the slab face
-CHUTE_ENTRY_GAP: float = 64.0    # horizontal gap from the platform edge to the ridge line
-CHUTE_ENTRY_LIP: float = 8.0     # ridge top below the upper platform top
+CHUTE_WIDTH: float = 256.0        # ridge-to-ridge width across the travel direction
+CHUTE_WEDGE_WIDTH: float = 128.0  # base width of each wedge (ridge to axis)
+CHUTE_LENGTH: float = 576.0       # horizontal travel of the valley line (entry to exit)
+CHUTE_DROP: float = 256.0         # vertical descent from the upper platform top to the exit
+CHUTE_EXIT_CLEARANCE: float = 96.0  # free run from the chute far edge to the landing slab
+CHUTE_ENTRY_LIP: float = 0.0      # ridge top below the upper platform top (flush)
 
 
-def _surf_heading(d: Vec2) -> float:
-    """``SurfRamp`` heading (degrees) whose face descends along unit travel ``d``.
+@lru_cache(maxsize=None)
+def _chute_shape(slope_deg: float) -> tuple[float, float, float]:
+    """``(pitch_rad, ridge_length, lateral_height)`` for ``slope_deg``."""
+    if not SLOPE_MIN <= slope_deg <= SLOPE_MAX:
+        raise ValueError(
+            f"slope_deg must be within {SLOPE_MIN}..{SLOPE_MAX}, got {slope_deg!r}"
+        )
 
-    With ``side = +1`` the wedge's ``base_dir == (-ridge_dir.y, ridge_dir.x)``;
-    ``heading = atan2(-d.x, d.y)`` makes that equal ``d`` and the ridge
-    perpendicular to it.  Raises ``ValueError`` when ``d`` is not a unit vector.
-    """
-    if not abs(hypot(d[0], d[1]) - 1.0) <= 1e-6:
-        raise ValueError(f"travel must be a unit vector, got {d!r}")
+    height = CHUTE_WEDGE_WIDTH * tan(radians(slope_deg))
+    if height >= CHUTE_DROP:
+        raise ValueError(
+            f"lateral height {height:.3f} must stay below CHUTE_DROP {CHUTE_DROP}"
+        )
 
-    return degrees(atan2(-d[0], d[1]))
+    def residual(pitch: float) -> float:
+        return CHUTE_LENGTH * tan(pitch) + height * cos(pitch) - CHUTE_DROP
 
-
-def _wedge(ridge: Vec3, d: Vec2, length: float, base_width: float, slope_deg: float) -> SurfRamp:
-    """A ``side=+1`` wedge whose ridge-top centre sits at ``ridge`` and face descends along ``d``.
-
-    ``SurfRamp.center`` is the box centre: half a base width down-slope from the
-    ridge, half a wedge height below it.
-    """
-    height = base_width * tan(radians(slope_deg))
-    half = base_width / 2.0
-    return SurfRamp(
-        center=(ridge[0] + d[0] * half, ridge[1] + d[1] * half, ridge[2] - height / 2.0),
-        length=length,
-        base_width=base_width,
-        slope_deg=slope_deg,
-        heading=_surf_heading(d),
-        side=1,
-    )
+    low, high = 0.0, radians(SLOPE_MAX)
+    for _ in range(80):
+        mid = (low + high) / 2.0
+        if residual(mid) < 0.0:
+            low = mid
+        else:
+            high = mid
+    pitch = (low + high) / 2.0
+    return pitch, CHUTE_LENGTH / cos(pitch), height
 
 
 def _seg_distance(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> float:
@@ -92,72 +96,106 @@ def _point_in_box(p: Vec2, box: Aabb) -> bool:
     return box.min[0] <= p[0] <= box.max[0] and box.min[1] <= p[1] <= box.max[1]
 
 
+def _box_corners(box: Aabb) -> tuple[Vec2, ...]:
+    return ((box.min[0], box.min[1]), (box.max[0], box.min[1]),
+            (box.max[0], box.max[1]), (box.min[0], box.max[1]))
+
+
+def _polygons_overlap(a: tuple[Vec2, ...], b: tuple[Vec2, ...]) -> bool:
+    """True when convex polygons ``a`` and ``b`` overlap with positive area (SAT)."""
+    for poly in (a, b):
+        for index, p in enumerate(poly):
+            q = poly[(index + 1) % len(poly)]
+            axis = (q[1] - p[1], -(q[0] - p[0]))
+            length = hypot(axis[0], axis[1])
+            if length == 0.0:
+                continue
+            nx, ny = axis[0] / length, axis[1] / length
+            a_proj = [x * nx + y * ny for x, y in a]
+            b_proj = [x * nx + y * ny for x, y in b]
+            if min(max(a_proj), max(b_proj)) - max(min(a_proj), min(b_proj)) <= 1e-9:
+                return False
+    return True
+
+
 @dataclass(frozen=True)
 class Chute:
-    """A sloped chute: one slab wedge flanked by two raised curb wedges."""
+    """A V-shaped chute descent: two opposed longitudinally pitched wedges."""
 
-    entry: Vec3      # slab ridge-top centre; z = upper platform top - CHUTE_ENTRY_LIP
-    drop: float      # vertical descent of the slab face
-    slope_deg: float
-    heading: float   # travel direction, degrees (0 = +X, 90 = +Y)
+    entry: Vec3        # upper platform top on the travel axis at the chute entry edge
+    slope_deg: float   # lateral face slope of both wedges, SLOPE_MIN..SLOPE_MAX
+    heading: float     # travel direction, degrees (0 = +X, 90 = +Y)
 
     def __post_init__(self) -> None:
         self.validate()
 
     def validate(self) -> None:
-        """Raise ``ValueError`` unless ``drop > 0`` and the slope is within range."""
-        if not self.drop > 0:
-            raise ValueError(f"drop must be positive, got {self.drop!r}")
+        """Raise ``ValueError`` unless the slope is within range."""
         if not SLOPE_MIN <= self.slope_deg <= SLOPE_MAX:
             raise ValueError(
                 f"slope_deg must be within {SLOPE_MIN}..{SLOPE_MAX}, got {self.slope_deg!r}"
             )
-        for ramp in self.ramps:
-            ramp.validate()
+        _chute_shape(self.slope_deg)
 
     @property
     def travel(self) -> Vec2:
-        """Unit horizontal direction the slab face descends along (``heading``)."""
+        """Unit horizontal direction of travel (``heading``)."""
         return unit_direction(self.heading)
 
     @property
-    def slab(self) -> SurfRamp:
-        """The chute floor: a wedge as wide as the chute, dropping ``drop``."""
-        base_width = self.drop / tan(radians(self.slope_deg))
-        return _wedge(self.entry, self.travel, CHUTE_WIDTH, base_width, self.slope_deg)
+    def pitch_deg(self) -> float:
+        """Longitudinal pitch (degrees) that makes the rigid trough drop ``CHUTE_DROP``."""
+        return degrees(_chute_shape(self.slope_deg)[0])
 
     @property
-    def curbs(self) -> tuple[SurfRamp, SurfRamp]:
-        """The two raised rails, one on each side of the slab.
+    def ridge_length(self) -> float:
+        """3D length of each wedge's ridge: ``CHUTE_LENGTH / cos(pitch)``."""
+        return _chute_shape(self.slope_deg)[1]
 
-        Each curb is a wedge of the same slope, ``CHUTE_CURB_HEIGHT`` taller than
-        the slab.  Its ridge is shifted back along ``-d`` by
-        ``CHUTE_CURB_HEIGHT / tan(slope)`` so its base line shares the slab base
-        line, which places the ridge ``2 * CHUTE_CURB_HEIGHT`` above ``entry``
-        (the back shift alone already follows the slab plane by
-        ``CHUTE_CURB_HEIGHT``), leaving both curb faces exactly
-        ``CHUTE_CURB_HEIGHT`` above the slab face.
-        """
+    @property
+    def extent(self) -> float:
+        """Horizontal distance from the entry edge to the far edge of the wedges."""
+        pitch, _, height = _chute_shape(self.slope_deg)
+        return CHUTE_LENGTH + height * sin(pitch)
+
+    @property
+    def entry_run(self) -> float:
+        """Horizontal distance from the entry edge to the near ridge-top ends."""
+        pitch, _, height = _chute_shape(self.slope_deg)
+        return height * sin(pitch)
+
+    def _wedge(self, side: int) -> SurfRamp:
+        pitch, ridge_length, height = _chute_shape(self.slope_deg)
         d = self.travel
-        rx, ry = self.slab.ridge_dir
-        k = CHUTE_CURB_HEIGHT / tan(radians(self.slope_deg))
-        offset = (CHUTE_WIDTH + CHUTE_CURB_WIDTH) / 2.0
-        base_width = (self.drop + CHUTE_CURB_HEIGHT) / tan(radians(self.slope_deg))
-        ridge_z = self.entry[2] + 2.0 * CHUTE_CURB_HEIGHT
-        curbs = []
-        for sign in (1.0, -1.0):
-            ridge = (
-                self.entry[0] + rx * offset * sign - d[0] * k,
-                self.entry[1] + ry * offset * sign - d[1] * k,
-                ridge_z,
-            )
-            curbs.append(_wedge(ridge, d, CHUTE_CURB_WIDTH, base_width, self.slope_deg))
-        return (curbs[0], curbs[1])
+        right = (d[1], -d[0])
+        left = (-d[1], d[0])
+        base_dir = (side * left[0], side * left[1])
+        ridge_half = CHUTE_WIDTH / 2.0
+        # The valley near end (base_start) sits at the entry edge; the wedge
+        # centre is half the ridge length ahead plus the pitch shift.
+        axial = CHUTE_LENGTH / 2.0 + height * sin(pitch) / 2.0
+        center_z = self.entry[2] - CHUTE_DROP / 2.0
+        ridge_x = self.entry[0] + d[0] * axial + right[0] * side * ridge_half
+        ridge_y = self.entry[1] + d[1] * axial + right[1] * side * ridge_half
+        half = CHUTE_WEDGE_WIDTH / 2.0
+        return SurfRamp(
+            center=(
+                ridge_x + base_dir[0] * half,
+                ridge_y + base_dir[1] * half,
+                center_z,
+            ),
+            length=ridge_length,
+            base_width=CHUTE_WEDGE_WIDTH,
+            slope_deg=self.slope_deg,
+            heading=self.heading,
+            side=side,
+            pitch_deg=degrees(pitch),
+        )
 
     @property
-    def ramps(self) -> tuple[SurfRamp, ...]:
-        """All three wedges in order: ``(slab, curb_a, curb_b)``."""
-        return (self.slab, *self.curbs)
+    def ramps(self) -> tuple[SurfRamp, SurfRamp]:
+        """Both wedges in order: left (``side=-1``) then right (``side=+1``)."""
+        return (self._wedge(-1), self._wedge(1))
 
     @property
     def aabb(self) -> Aabb:
@@ -165,31 +203,24 @@ class Chute:
         return Aabb.from_points([v for ramp in self.ramps for v in ramp.vertices()])
 
     @property
-    def slab_footprint(self) -> tuple[Vec2, Vec2, Vec2, Vec2]:
-        """SLAB-only rectangle in XY: start-left, start-right, end-right, end-left.
-
-        Start line through ``entry``, end through :meth:`exit_point`; half
-        ``CHUTE_WIDTH / 2`` along the left-normal.  Only the slab must stay off a
-        platform: the chute AABB is fat (rotated; curbs rise above the platform top).
-        """
+    def footprint(self) -> tuple[Vec2, Vec2, Vec2, Vec2]:
+        """Oriented XY rectangle: start-left, start-right, end-right, end-left."""
         d = self.travel
-        nx, ny = -d[1], d[0]
+        left = (-d[1], d[0])
         half = CHUTE_WIDTH / 2.0
-        (ex, ey), (bx, by) = self.entry[:2], self.exit_point()[:2]
+        (ex, ey) = (self.entry[0], self.entry[1])
+        far = self.extent
         return (
-            (ex + nx * half, ey + ny * half), (ex - nx * half, ey - ny * half),
-            (bx - nx * half, by - ny * half), (bx + nx * half, by + ny * half),
+            (ex + left[0] * half, ey + left[1] * half),
+            (ex - left[0] * half, ey - left[1] * half),
+            (ex + d[0] * far - left[0] * half, ey + d[1] * far - left[1] * half),
+            (ex + d[0] * far + left[0] * half, ey + d[1] * far + left[1] * half),
         )
 
     def footprint_distance(self, box: Aabb) -> float:
-        """2D distance from :attr:`slab_footprint` to the XY rectangle of ``box`` (0.0 when touching).
-
-        The rotated chute AABB false-positives against axis-aligned platforms; only
-        the slab footprint must stay off them.
-        """
-        poly = self.slab_footprint
-        x0, y0, x1, y1 = box.min[0], box.min[1], box.max[0], box.max[1]
-        rect = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        """2D distance from :attr:`footprint` to the XY rectangle of ``box`` (0.0 when touching)."""
+        poly = self.footprint
+        rect = _box_corners(box)
         if any(_point_in_box(p, box) for p in poly) or any(_point_in_polygon(c, poly) for c in rect):
             return 0.0
         return min(
@@ -198,37 +229,83 @@ class Chute:
             for j in range(4)
         )
 
+    @property
+    def wedge_footprints(self) -> tuple[tuple[Vec2, Vec2, Vec2, Vec2], ...]:
+        """XY parallelograms of both wedge solids: base-start, base-end, ridge-end, ridge-start.
+
+        The near/far edges slant forward by ``entry_run`` between the valley
+        axis and the ridges, so the true solid footprints are narrower than the
+        bounding :attr:`footprint` rectangle.
+        """
+        result = []
+        for ramp in self.ramps:
+            vertices = ramp.vertices()
+            result.append((
+                vertices[2][:2], vertices[3][:2], vertices[1][:2], vertices[0][:2],
+            ))
+        return (result[0], result[1])
+
+    def footprint_overlaps(self, box: Aabb) -> bool:
+        """True when either wedge's solid XY footprint overlaps ``box`` in area."""
+        rect = _box_corners(box)
+        return any(_polygons_overlap(poly, rect) for poly in self.wedge_footprints)
+
+    def exit_origin(self) -> Vec3:
+        """Ballistic launch point: the ridge-top far end of the right wedge (``side=+1``).
+
+        Both wedges are mirror images, so either ridge far end is a valid exit;
+        the right wedge is chosen for consistency with the ramp pair, which
+        launches from its ``side=+1`` wedge.
+        """
+        return self.ramps[1].vertices()[1]
+
     def exit_point(self) -> Vec3:
-        """Centre of the slab base edge: ``entry + travel * base_width`` at ``entry.z - drop``."""
+        """Valley line far end: ``entry + travel * CHUTE_LENGTH`` at ``entry.z - CHUTE_DROP``."""
         d = self.travel
-        base_width = self.drop / tan(radians(self.slope_deg))
         return (
-            self.entry[0] + d[0] * base_width,
-            self.entry[1] + d[1] * base_width,
-            self.entry[2] - self.drop,
+            self.entry[0] + d[0] * CHUTE_LENGTH,
+            self.entry[1] + d[1] * CHUTE_LENGTH,
+            self.entry[2] - CHUTE_DROP,
         )
 
     def exit_velocity(self, entry_speed: float) -> Vec3:
-        """Down-slope exit velocity: gravity accel along the slope, direction ``travel``."""
-        theta = radians(self.slope_deg)
-        v_in = entry_speed * cos(theta)
-        slope_length = self.drop / sin(theta)
-        v_out = sqrt(v_in * v_in + 2.0 * SV_GRAVITY * sin(theta) * slope_length)
+        """Exit velocity: gravity accelerates the rider over the ridge-line drop.
+
+        Only the longitudinal pitch accelerates the rider along travel: the
+        ridge-line drop is ``CHUTE_LENGTH * tan(pitch)`` (the rest of
+        ``CHUTE_DROP`` is the lateral height of the surfed face).  Mirroring the
+        old slab formula and :meth:`SurfRamp.exit_velocity` pitch components::
+
+            v_in = entry_speed * cos(pitch)
+            v_out = sqrt(v_in**2 + 2 * g * CHUTE_LENGTH * tan(pitch))
+            velocity = (travel * v_out * cos(pitch), -v_out * sin(pitch))
+
+        This is the ridge-drop-only model; ``CHUTE_EXIT_SPEED_MAX`` is checked
+        against its horizontal component by the reachability validator.
+        """
+        pitch = radians(self.pitch_deg)
+        cp, sp = cos(pitch), sin(pitch)
+        v_in = entry_speed * cp
+        ridge_drop = CHUTE_LENGTH * tan(pitch)
+        v_out = sqrt(v_in * v_in + 2.0 * SV_GRAVITY * ridge_drop)
         d = self.travel
-        return (d[0] * v_out * cos(theta), d[1] * v_out * cos(theta), -v_out * sin(theta))
+        return (d[0] * v_out * cp, d[1] * v_out * cp, -v_out * sp)
+
+    def exit_speed(self, entry_speed: float) -> float:
+        """Horizontal component of :meth:`exit_velocity` at ``entry_speed`` (u/s)."""
+        vx, vy, _ = self.exit_velocity(entry_speed)
+        return hypot(vx, vy)
 
 
-def build_chute(entry_edge: Vec3, travel: Vec2, drop: float, slope_deg: float) -> Chute:
-    """Place a chute after ``entry_edge``, the top of the exit edge of the upper platform.
+def build_chute(entry_edge: Vec3, travel: Vec2, slope_deg: float) -> Chute:
+    """Place a chute at ``entry_edge``, the top of the exit edge of the upper platform.
 
-    ``entry_edge`` is a point on the upper platform exit edge (platform top);
-    the slab ridge line sits ``CHUTE_ENTRY_GAP`` further along ``travel`` and
-    ``CHUTE_ENTRY_LIP`` below the platform top.
+    ``entry_edge`` is the point on the upper platform exit edge (platform top)
+    where the travel axis crosses the edge; the valley near end starts there
+    and the ridge tops sit flush with the platform top at ``CHUTE_ENTRY_LIP``.
     """
+    if not abs(hypot(travel[0], travel[1]) - 1.0) <= 1e-6:
+        raise ValueError(f"travel must be a unit vector, got {travel!r}")
     heading = degrees(atan2(travel[1], travel[0]))
-    entry = (
-        entry_edge[0] + travel[0] * CHUTE_ENTRY_GAP,
-        entry_edge[1] + travel[1] * CHUTE_ENTRY_GAP,
-        entry_edge[2] - CHUTE_ENTRY_LIP,
-    )
-    return Chute(entry=entry, drop=drop, slope_deg=slope_deg, heading=heading)
+    entry = (entry_edge[0], entry_edge[1], entry_edge[2] - CHUTE_ENTRY_LIP)
+    return Chute(entry=entry, slope_deg=slope_deg, heading=heading)

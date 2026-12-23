@@ -287,13 +287,34 @@ def test_ground_material_is_reproducible_per_seed() -> None:
         len(traj.platforms)
         + len(traj.ramps)
         + 2 * len(traj.ramp_pairs)
-        + 3 * len(traj.chutes)
+        + 2 * len(traj.chutes)
     )
     slab_a = first.world_meshes()[slab_index]
     slab_b = second.world_meshes()[slab_index]
     assert _mesh_material(slab_a) == picks[0]
     assert _mesh_material(slab_b) != _mesh_material(slab_a)
     assert mesh_world_aabb(slab_a) == mesh_world_aabb(slab_b)
+
+
+def test_platform_material_alternates_base_and_base_alt() -> None:
+    from bhop_gen.layouts.linear import _platform_material
+
+    theme = get_theme("greybox_dev")
+    materials = [_platform_material(index, theme, set(), None) for index in range(6)]
+    assert materials == [
+        theme.base,
+        theme.base_alt,
+        theme.base,
+        theme.base_alt,
+        theme.base,
+        theme.base_alt,
+    ]
+    # Checkpoint and finish override the alternation; finish wins on a clash.
+    assert _platform_material(1, theme, {1}, None) == theme.checkpoint
+    assert _platform_material(2, theme, set(), 2) == theme.finish
+    assert _platform_material(1, theme, {1}, 1) == theme.finish
+    linear = linear_map(6, theme="greybox_dev")
+    assert [_mesh_material(mesh) for mesh in linear.world_meshes()] == materials
 
 
 def test_linear_map_uses_theme_materials_sky_and_light() -> None:
@@ -343,7 +364,7 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
         platform_count
         + ramp_count
         + 2 * len(traj.ramp_pairs)
-        + 3 * len(traj.chutes)
+        + 2 * len(traj.chutes)
         + len(architecture)
         + len(rooms)
         + len(supports)
@@ -369,7 +390,7 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
         assert _mesh_material(mesh) == theme.ramp
     offset += ramp_count
     # Pair wedges and chute meshes are emitted before the architecture.
-    offset += 2 * len(traj.ramp_pairs) + 3 * len(traj.chutes)
+    offset += 2 * len(traj.ramp_pairs) + 2 * len(traj.chutes)
     # The base slab is architecture[0] and takes the per-seed ground variant.
     assert _mesh_material(meshes[offset]) == theme.ground_material(0)
     for mesh in meshes[offset + 1 : offset + len(architecture)]:

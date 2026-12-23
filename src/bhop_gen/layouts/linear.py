@@ -23,11 +23,13 @@ from .teleports import TELEPORT_HIGH_Z, TELEPORT_LOW_Z, TELEPORT_MARGIN
 SPAWN_HEIGHT: float = 0.4147644043  # player origin above the platform top
 
 #: Every Nth ordinary platform uses the theme's ``base_alt`` material so the
-#: base look is not uniform (seed-stable, purely a function of the index).
-ALT_PLATFORM_EVERY: int = 3
+#: base look alternates base / base_alt instead of being uniform (seed-stable,
+#: purely a function of the index).  Platform 0 (start) stays ``base``:
+#: ordinary platforms are base at even indices, base_alt at odd indices.
+ALT_PLATFORM_EVERY: int = 2
 
 
-ALT_PLATFORM_OFFSET: int = 2
+ALT_PLATFORM_OFFSET: int = 1
 
 
 def _coerce_theme(theme: ThemePreset | str | None) -> ThemePreset:

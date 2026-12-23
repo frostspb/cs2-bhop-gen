@@ -29,8 +29,8 @@ class TrajectoryParams:
     count: int = 8
     seed: int = 0
     platform_size: Vec3 = (512.0, 512.0, 64.0)
-    gap: Tuple[float, float] = (112.0, 192.0)
-    drop: Tuple[float, float] = (0.0, 96.0)
+    gap: Tuple[float, float] = (144.0, 192.0)
+    drop: Tuple[float, float] = (48.0, 96.0)
     turn: Tuple[float, float] = (-45.0, 45.0)
     # Forced turn on the segment leaving each new tier's receiving/checkpoint
     # platform (cycled by tier index) so a long course folds into a Z shape

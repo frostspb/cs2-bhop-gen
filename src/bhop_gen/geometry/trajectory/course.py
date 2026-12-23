@@ -22,7 +22,6 @@ class _Course:
     checkpoints: Tuple[int, ...]
     size: Vec3
     landing_size: Vec3
-    pair_segments: frozenset[int] = frozenset()
     chute_segments: frozenset[int] = frozenset()
     chain: list[Platform] = field(default_factory=list)
     headings: list[float] = field(default_factory=list)

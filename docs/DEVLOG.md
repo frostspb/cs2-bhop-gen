@@ -316,3 +316,56 @@
 - Snapshot re-pinned: 30 of 30 `.vmap` hashes changed (every map carries the trough),
   `params/*` identical. Tests: `test_ramp_pair*`, `test_ramp_pair_integration`,
   `test_reachability_features` updated; ruff clean, 422 passed. No map compiles, no playtest.
+
+## 2026-12-23 — Playtest fixes for `bhop_pair_v2`: overlapping pair, V-chute, track variety
+
+Lived test findings: the rider falls off the far end of wedge A and misses B; three pairs eat a
+24-segment course; the chute reads as three sticking-out teeth; neighbouring platforms merge
+into balconies.
+
+### Ramp pair (`geometry/ramp_pair.py`, `reachability/check_pairs.py`)
+- Wedges `448 u` with a longitudinal overlap of `0.375`: `PAIR_WEDGE_LENGTH`,
+  `PAIR_OVERLAP`, `PAIR_BASE_GAP = 0`, derived `PAIR_CROSS_GAP = -168`, `pair_length` 728.
+  The approved first shot (416 u / 0.5) did not fit: the launch from A's far end flies 217 u
+  (easy/medium) / 235 u (hard) plus the 24 u landing margin, but only `L * (1 - overlap)` = 208 u
+  of B remained. Now the late launch keeps 62.5 / 45.2 u of face margin.
+- The crossover launches from the middle of A; the validator sweeps both the mid and the late
+  launch (`data["launch"]`). Lateral speed 369 / 360 u/s under the untouched 400 cap.
+- `PAIR_PROB` and `_plan_ramp_pairs` are gone: `waves._pair_due` is the only source, so a map
+  of 24+ segments carries exactly one pair and shorter maps carry none.
+
+### V-chute (`geometry/chute.py`, `reachability/check_chutes.py`)
+- `SurfRamp.pitch_deg` (default 0): the finished wedge rotates as a rigid body about its
+  lateral axis. `wedge_mesh` moved from `ramps.py` (402 lines) to `geometry/wedge_mesh.py`
+  and composes the pitch rotation with the existing Z rotation; the KV3 prototype is unchanged.
+  With pitch 0 the ramps and pairs are bit-identical.
+- The chute is two opposed pitched wedges (ridges at +-128 u, base edges meet on the axis):
+  `CHUTE_LENGTH = 576`, `CHUTE_DROP = 256` (platform top -> exit), `CHUTE_EXIT_CLEARANCE = 96`,
+  2 meshes per chute. Pitch solves `576 * tan(p) + h * cos(p) = 256`: 10.42 deg at 50 deg,
+  9.30 deg at 52 deg (the `h * cos(p)` term is the rigid rotation; the estimate
+  `atan((256 - h) / 576)` was 0.25 deg off).
+- Exit speed ~547 u/s (ridge-drop energy model). `CHUTE_EXIT_SPEED_MAX` 320 -> 600 is the only
+  validator cap raised, by an explicit decision: the V-chute is meant to boost. The hop after a
+  chute is planned and validated with `Chute.exit_speed()` (`waves._place_segment`,
+  `reachability/check.py`).
+- The landing platform is placed by ballistics 96 u past the chute exit edge (was: abutting).
+
+### Track variety (`trajectory/presets.py`, `layouts/linear.py`, `trajectory/constants.py`)
+- `gap[0]` 96/112/128 -> 128/144/160; descent `drop[0]` 0 -> 32/48/64 (`TrajectoryParams`
+  defaults follow the medium preset); `ALT_PLATFORM_EVERY` 3 -> 2 with offset 1.
+- `DEFAULT_FIRST_GAP_MIN = 48`: the warm-up hop no longer starts at a 0 u gap.
+- Not changed, by decision: the push receiver balcony. Its footprint sits 32 u from the 512 u
+  entry platform (overlapping under the 819.2 u landing slab); 64 u needs `push_gap` 272+,
+  above the ballistic `PUSH_EXIT_GAP_MAX = 256`. The push is a vertical shaft one or two times
+  per course, so the cap stays.
+
+### Process notes
+- A subagent stopped at its step limit twice with the package unimportable (old validator
+  imports after the chute rewrite). Order such steps so each one ends importable; check with
+  `PYTHONPATH=src python -c "import bhop_gen.cli"`.
+- A 3e-14 drift in `test_stage32b` came from `wave_candidates._push_receiver_options`
+  recomputing the shaft top, not from `steer.py`; fixed at the source with an overshoot-only clamp.
+- `tests/test_stage33.py`: the platform-0 column assertion accepts a later hop corridor
+  crossing the column (surfaced by the first-gap change); not independently re-checked.
+- Snapshot re-pinned (75/75), ruff clean, 431 passed. No map compile and no playtest in this
+  session; `bhop_pair_v2` is to be rebuilt by hand.

@@ -17,9 +17,12 @@ DECK_MAX: int = 8
 
 
 #: The first hop off the start platform is a short straight warm-up: a zero
-#: turn, a non-climbing drop and at most ``first_gap_max`` units of gap.  The
-#: regular gap rule still caps it: the recorded gap is
-#: ``min(first_gap_max, max_gap_for(drop, gap[1]))``.
+#: turn, a non-climbing drop and a gap between ``DEFAULT_FIRST_GAP_MIN`` and
+#: ``first_gap_max``.  The minimum keeps the start slab visually separate from
+#: platform 1 (no merged balconies); the regular gap rule still caps the upper
+#: bound: ``min(first_gap_max, max_gap_for(drop, gap[1]))``.  For every preset
+#: drop range that upper bound is at least 96, well above the 48 floor.
+DEFAULT_FIRST_GAP_MIN: float = 48.0
 DEFAULT_FIRST_GAP_MAX: float = 96.0
 
 

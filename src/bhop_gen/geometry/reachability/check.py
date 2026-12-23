@@ -63,6 +63,11 @@ def check_trajectory(
     ramp_segments.update(index for index, _ in trajectory.ramp_pairs)
     ramp_segments.update(index for index, _ in trajectory.chutes)
     push_segments = _push_segments(trajectory)
+    # The hop leaving the landing platform after a chute uses the chute exit speed.
+    chute_speeds = {
+        index + 1: chute.exit_speed(trajectory.params.ramp_entry_speed)
+        for index, chute in trajectory.chutes
+    }
 
     _check_hops(
         platforms,
@@ -74,6 +79,7 @@ def check_trajectory(
         edges,
         platform_boxes,
         extra_boxes,
+        chute_speeds,
     )
     _check_ramp_landings(trajectory, segments, platforms, violations, edges)
     _check_ramp_pairs(trajectory, segments, platforms, violations, edges)
@@ -108,8 +114,10 @@ def _check_hops(
     edges: Dict[int, Set[int]],
     platform_boxes,
     extra_boxes,
+    chute_speeds=None,
 ) -> None:
     """Rules 1-2: ordinary hops and stepped ascents (reach, corridor, diagonal gap)."""
+    chute_speeds = chute_speeds or {}
     # --- rules 1-2: ordinary hops and stepped ascents ----------------------
     for index, segment in enumerate(segments):
         if index in ramp_segments or index in push_segments:
@@ -117,7 +125,7 @@ def _check_hops(
         departure = platforms[segment.start]
         landing = platforms[segment.end]
         delta_z = departure.center[2] - landing.center[2]
-        speed = FIRST_HOP_V_ENTRY if index == 0 else entry_speed
+        speed = FIRST_HOP_V_ENTRY if index == 0 else chute_speeds.get(index, entry_speed)
         t = flight_time(delta_z)
         direction = unit_direction(departure.heading)
         if t is None:

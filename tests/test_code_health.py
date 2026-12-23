@@ -18,12 +18,12 @@ PYPROJECT = PROJECT_ROOT / "pyproject.toml"
 MAX_LINES = 450
 
 #: Under the line cap but still over the complexity limits, relative to
-#: SOURCE_ROOT.  ``ramps.py``: ``wedge_mesh`` (matrix algebra guarded by golden
-#: hashes).  The rest: pass 2 of the module split (PLAN.md) - functions still to
-#: be decomposed one by one.
+#: SOURCE_ROOT.  ``wedge_mesh.py``: ``wedge_mesh`` (matrix algebra guarded by
+#: golden hashes).  The rest: pass 2 of the module split (PLAN.md) - functions
+#: still to be decomposed one by one.
 COMPLEXITY_ONLY = frozenset(
     {
-        "geometry/ramps.py",
+        "geometry/wedge_mesh.py",
     }
 )
 

@@ -13,6 +13,8 @@ from bhop_gen.geometry.ramps import landing_point
 from bhop_gen.geometry.trajectory import (
     DECK_MAX,
     DECK_MIN,
+    DEFAULT_FIRST_GAP_MAX,
+    DEFAULT_FIRST_GAP_MIN,
     GAP_REFERENCE_DROP,
     GAP_SLOPE_MARGIN,
     PRESETS,
@@ -89,14 +91,55 @@ def test_preset_table_and_for_preset() -> None:
 
 def test_default_gaps_match_the_medium_preset() -> None:
     params = TrajectoryParams()
-    assert params.gap == PRESETS[Difficulty.MEDIUM]["gap"] == (112.0, 192.0)
+    assert params.gap == PRESETS[Difficulty.MEDIUM]["gap"] == (144.0, 192.0)
+    assert params.drop == PRESETS[Difficulty.MEDIUM]["drop"] == (48.0, 96.0)
     assert params.v_entry == V_ENTRY["medium"] == 275.0
     assert params.gap[0] <= params.gap[1]
     traj = generate(params)
-    assert 0.0 < traj.segments[0].gap <= params.first_gap_max
+    assert DEFAULT_FIRST_GAP_MIN <= traj.segments[0].gap <= params.first_gap_max
     for segment in traj.segments[1:]:
-        if not segment.is_ramp:
+        if not segment.is_ramp and not (segment.is_pair or segment.is_chute):
             assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
+
+
+def test_first_gap_floor_keeps_the_warm_up_hop_apart() -> None:
+    assert DEFAULT_FIRST_GAP_MIN == 48.0
+    assert DEFAULT_FIRST_GAP_MIN < DEFAULT_FIRST_GAP_MAX
+    for preset in Difficulty:
+        for seed in (0, 1, 2, 3, 4, 42):
+            params = TrajectoryParams.for_preset(preset, count=24, seed=seed)
+            traj = generate(params)
+            first = traj.segments[0]
+            assert DEFAULT_FIRST_GAP_MIN - 1e-9 <= first.gap <= params.first_gap_max
+
+
+def test_preset_gap_and_drop_lower_bounds() -> None:
+    expected = {
+        Difficulty.EASY: ((128.0, 160.0), (32.0, 64.0)),
+        Difficulty.MEDIUM: ((144.0, 192.0), (48.0, 96.0)),
+        Difficulty.HARD: ((160.0, 232.0), (64.0, 128.0)),
+    }
+    assert {
+        preset: (PRESETS[preset]["gap"], PRESETS[preset]["drop"]) for preset in Difficulty
+    } == expected
+    for preset, (gap_range, drop_range) in expected.items():
+        params = TrajectoryParams.for_preset(preset, count=12, seed=3, ramp_every=0)
+        assert params.gap == gap_range and params.drop == drop_range
+        for seed in range(8):
+            params = TrajectoryParams.for_preset(preset, count=12, seed=seed, ramp_every=0)
+            traj = generate(params)
+            # The warm-up hop is straight and between the gap floor and cap.
+            first = traj.segments[0]
+            assert drop_range[0] <= first.drop <= drop_range[1]
+            assert DEFAULT_FIRST_GAP_MIN <= first.gap <= params.first_gap_max
+            for segment in traj.segments[1:]:
+                # Ascent hops, ramps, pairs and chutes follow their own rules.
+                if segment.is_ascent or segment.is_ramp or segment.is_pair or segment.is_chute:
+                    continue
+                assert drop_range[0] <= segment.drop <= drop_range[1], (preset, seed, segment)
+                assert gap_range[0] <= segment.gap <= max_gap_for(
+                    segment.drop, gap_range[1]
+                ), (preset, seed, segment)
 
 
 def test_max_gap_for_margin_and_monotonicity() -> None:
@@ -125,8 +168,8 @@ def test_generation_uses_gap_rule() -> None:
         if segment.is_ramp:
             continue
         if index == 0:
-            # The straight warm-up hop off platform 0 is capped by first_gap_max.
-            assert 0.0 < segment.gap <= params.first_gap_max
+            # The straight warm-up hop off platform 0 is between the floor and cap.
+            assert DEFAULT_FIRST_GAP_MIN <= segment.gap <= params.first_gap_max
         else:
             assert params.gap[0] <= segment.gap <= max_gap_for(segment.drop, params.gap[1])
         # The recorded gap matches the actual platform distance for flat hops:
@@ -403,7 +446,7 @@ def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: i
         + len(room_supports(trajectory))
         + len(push_pad_boxes(trajectory))
         # Each chute is emitted as three separate world meshes.
-        + 3 * len(trajectory.chutes)
+        + 2 * len(trajectory.chutes)
     )
 
 

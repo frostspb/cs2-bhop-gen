@@ -125,16 +125,20 @@ def _ridge_end_distance(
     ramp: "SurfRamp",
     params: TrajectoryParams,
     length: float | None = None,
+    entry_offset: float | None = None,
 ) -> float:
     """Distance along the travel direction from ``prev`` centre to the wedge far end.
 
     ``length`` overrides ``params.ramp_length`` for a ramp pair, whose far end is
-    one ``pair_length`` past the entry edge.
+    one ``pair_length`` past the entry edge; ``entry_offset`` overrides
+    ``params.ramp_entry_offset`` (a chute starts flush at the exit edge: ``0``).
     """
     d = unit_direction(ramp.heading)
     exit_dist = ray_exit((prev.size[0] / 2, prev.size[1] / 2), d)
     span = params.ramp_length if length is None else length
-    return exit_dist + params.ramp_entry_offset + span
+    if entry_offset is None:
+        return exit_dist + params.ramp_entry_offset + span
+    return exit_dist + entry_offset + span
 
 
 def _landing_shift(
@@ -145,6 +149,7 @@ def _landing_shift(
     params: TrajectoryParams,
     length: float | None = None,
     clearance: float | None = None,
+    entry_offset: float | None = None,
 ) -> float:
     """Forward offset of the landing slab centre past the ballistic landing point.
 
@@ -160,7 +165,7 @@ def _landing_shift(
     (defaults to ``params.ramp_length``; a pair passes ``pair_length``).
     """
     d = unit_direction(ramp.heading)
-    end = _ridge_end_distance(prev, ramp, params, length)
+    end = _ridge_end_distance(prev, ramp, params, length, entry_offset)
     along = (landing[0] - prev.center[0]) * d[0] + (landing[1] - prev.center[1]) * d[1]
     support = abs(d[0]) * landing_half[0] + abs(d[1]) * landing_half[1]
     landing_exit = ray_exit(landing_half, d)

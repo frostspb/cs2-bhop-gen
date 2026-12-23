@@ -139,13 +139,14 @@ class Difficulty(str, Enum):
 #: Gap/drop/turn in Source units or degrees. CS2 bhop jump reach (~250-320 u
 #: per hop with air-strafe) motivates the base gap ranges: medium sits around
 #: one comfortable strafe-jump, easy is shorter with gentler turns, hard pushes
-#: past the base range with wider turns and steeper/faster ramps.
+#: past the base range with wider turns and steeper/faster ramps.  The lower
+#: bounds (gap >= 128/144/160, drop >= 32/48/64) keep platforms visibly apart.
 #: ramp_every = max_flat_streak + 1 for easy/medium keeps the nominal ramp
 #: density exactly compatible with the flat streak limit (hard is denser).
 PRESETS: dict[Difficulty, dict[str, object]] = {
     Difficulty.EASY: {
-        "gap": (96.0, 160.0),
-        "drop": (0.0, 64.0),
+        "gap": (128.0, 160.0),
+        "drop": (32.0, 64.0),
         "turn": (-30.0, 30.0),
         "ramp_every": 5,
         "max_flat_streak": 4,
@@ -161,8 +162,8 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "ascent": "push",
     },
     Difficulty.MEDIUM: {
-        "gap": (112.0, 192.0),
-        "drop": (0.0, 96.0),
+        "gap": (144.0, 192.0),
+        "drop": (48.0, 96.0),
         "turn": (-45.0, 45.0),
         "ramp_every": 4,
         "max_flat_streak": 3,
@@ -178,8 +179,8 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "ascent": "push",
     },
     Difficulty.HARD: {
-        "gap": (128.0, 232.0),
-        "drop": (0.0, 128.0),
+        "gap": (160.0, 232.0),
+        "drop": (64.0, 128.0),
         "turn": (-60.0, 60.0),
         "ramp_every": 3,
         "max_flat_streak": 3,

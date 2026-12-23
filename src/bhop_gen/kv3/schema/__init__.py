@@ -19,8 +19,8 @@ from bhop_gen.geometry.mesh import Box as Box
 from bhop_gen.geometry.mesh import fmt_float as fmt_float
 from bhop_gen.geometry.mesh import scale_box as scale_box
 from bhop_gen.geometry.ramps import SurfRamp as SurfRamp
-from bhop_gen.geometry.ramps import wedge_mesh as wedge_mesh
-from bhop_gen.geometry.ramps import wedge_prototype as wedge_prototype
+from bhop_gen.geometry.wedge_mesh import wedge_mesh as wedge_mesh
+from bhop_gen.geometry.wedge_mesh import wedge_prototype as wedge_prototype
 from bhop_gen.kv3 import Attr as Attr
 from bhop_gen.kv3 import Element as Element
 from bhop_gen.kv3 import clone as clone

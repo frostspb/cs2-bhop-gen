@@ -5,14 +5,21 @@ from __future__ import annotations
 import random
 
 from ..ballistics import FIRST_HOP_V_ENTRY, reach_limit
+from .constants import DEFAULT_FIRST_GAP_MIN
 from .params import TrajectoryParams
 from .presets import _fit_drop_to_gap, _min_ramp_drop, max_gap_for
 from .steer import _sample_turn
 
 
 def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
-                 rides_ramp, yaw_sign: int, yaw_run: int, is_pair: bool = False):
-    """Sample ``(drop, turn, gap)`` for a descent hop, or None to retry."""
+                 rides_ramp, yaw_sign: int, yaw_run: int, is_pair: bool = False,
+                 entry_speed: float | None = None):
+    """Sample ``(drop, turn, gap)`` for a descent hop, or None to retry.
+
+    ``entry_speed`` overrides ``params.v_entry`` for the ordinary (non-ramp)
+    hop: the hop leaving the landing platform after a chute takes the chute's
+    horizontal exit speed.
+    """
     if is_pair:
         # A pair exits at the two-wedge speed and owes PAIR_EXIT_CLEARANCE past
         # its second wedge, so its own floor replaces the single-ramp one.
@@ -36,7 +43,7 @@ def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
         # and capped by first_gap_max.
         drop = abs(drop)
         upper = min(params.first_gap_max, max_gap_for(drop, params.gap[1]))
-        gap = rng.uniform(0.0, upper)
+        gap = rng.uniform(min(DEFAULT_FIRST_GAP_MIN, upper), upper)
         if gap <= 0.0:
             gap = upper * 0.5
         fitted = _fit_drop_to_gap(FIRST_HOP_V_ENTRY, gap, drop, max(drop, params.drop[1]))
@@ -49,7 +56,8 @@ def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
     if upper < params.gap[0]:
         return None
     gap = rng.uniform(params.gap[0], upper)
-    fitted = _fit_drop_to_gap(params.v_entry, gap, drop, params.drop[1])
+    speed = params.v_entry if entry_speed is None else entry_speed
+    fitted = _fit_drop_to_gap(speed, gap, drop, params.drop[1])
     if fitted is None:
         return None
     drop, gap = fitted
@@ -58,7 +66,8 @@ def _descent_hop(rng: random.Random, params: TrajectoryParams, seg_index: int,
     return drop, turn, gap
 
 
-def _ascent_hop(rng: random.Random, params: TrajectoryParams, spec, yaw_sign: int, yaw_run: int):
+def _ascent_hop(rng: random.Random, params: TrajectoryParams, spec, yaw_sign: int, yaw_run: int,
+                entry_speed: float | None = None):
     """Sample ``(drop, turn, gap)`` for an ascent hop, or None to retry."""
     drop = float(spec.drop)
     forced_flip = yaw_run >= 2 and yaw_sign != 0
@@ -70,7 +79,8 @@ def _ascent_hop(rng: random.Random, params: TrajectoryParams, spec, yaw_sign: in
         turn = _sample_turn(rng, params, forced_flip, yaw_sign, nonzero=True)
     else:
         turn = 0.0
-    limit = reach_limit(params.v_entry, drop)
+    speed = params.v_entry if entry_speed is None else entry_speed
+    limit = reach_limit(speed, drop)
     if limit is None:
         return None
     allowed_max_gap = min(max_gap_for(drop, params.gap[1]), limit)

@@ -10,6 +10,7 @@ import pytest
 from bhop_gen.geometry.aabb import overlap
 from bhop_gen.geometry.ballistics import RAMP_LANDING_MARGIN
 from bhop_gen.geometry.ramp_pair import (
+    PAIR_BASE_GAP,
     PAIR_CROSS_DROP,
     PAIR_CROSS_GAP,
     PAIR_EXIT_BOOST,
@@ -17,10 +18,12 @@ from bhop_gen.geometry.ramp_pair import (
     PAIR_LATERAL_SHIFT,
     PAIR_LATERAL_SPEED_MAX,
     PAIR_MIN_MAP_COUNT,
-    PAIR_PROB,
+    PAIR_OVERLAP,
     PAIR_RIDGE_GAP,
+    PAIR_WEDGE_LENGTH,
     Crossover,
     RampPair,
+    _ridge_top_mid,
     build_ramp_pair,
     pair_wedge_length,
 )
@@ -37,7 +40,6 @@ PRESET_CASES = (
 )
 
 BASE_WIDTH = 128.0
-RAMP_LENGTH = 512.0
 PREV_TOP = 256.0
 EXIT_XY = (32.0, -48.0)
 
@@ -49,7 +51,6 @@ def _build(
     heading: float = 0.0,
     prev_top: float = PREV_TOP,
     exit_xy: tuple[float, float] = EXIT_XY,
-    ramp_length: float = RAMP_LENGTH,
     base_width: float = BASE_WIDTH,
 ) -> tuple[RampPair, tuple[float, float]]:
     d = unit_direction(heading)
@@ -59,7 +60,6 @@ def _build(
         d=d,
         exit_xy=exit_xy,
         entry_offset=entry_offset,
-        ramp_length=ramp_length,
         base_width=base_width,
         slope_deg=slope_deg,
     )
@@ -83,10 +83,12 @@ def _frame_samples(pair: RampPair, d: tuple[float, float], entry_speed: float) -
 
 
 def test_pair_constants_match_contract() -> None:
-    assert PAIR_PROB == 0.14
-    assert PAIR_CROSS_GAP == 64.0
+    assert PAIR_WEDGE_LENGTH == 448.0
+    assert PAIR_OVERLAP == 0.375
+    assert PAIR_BASE_GAP == 0.0
+    assert PAIR_CROSS_GAP == -PAIR_WEDGE_LENGTH * PAIR_OVERLAP == -168.0
     assert PAIR_CROSS_DROP == 32.0
-    assert PAIR_RIDGE_GAP == 256.0
+    assert PAIR_RIDGE_GAP == 2 * BASE_WIDTH + PAIR_BASE_GAP == 256.0
     assert PAIR_LATERAL_SHIFT == 192.0
     assert PAIR_LATERAL_SPEED_MAX == 400.0
     assert PAIR_EXIT_CLEARANCE == 96.0
@@ -107,8 +109,8 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     assert second.side == 1
     assert first.heading == second.heading == 0.0
 
-    wedge_length = pair_wedge_length(RAMP_LENGTH)
-    assert wedge_length == 256.0
+    wedge_length = pair_wedge_length()
+    assert wedge_length == PAIR_WEDGE_LENGTH == 448.0
     assert first.length == second.length == wedge_length
 
     width = BASE_WIDTH
@@ -145,8 +147,10 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     lb_end = _local(b_end, EXIT_XY, d)
     assert lb_start[1] == pytest.approx(half_gap, abs=1e-9)
     assert lb_end[1] == pytest.approx(half_gap, abs=1e-9)
+    b_start_along = entry_offset + wedge_length * (1.0 - PAIR_OVERLAP)
+    assert lb_start[0] == pytest.approx(b_start_along, abs=1e-9)
+    assert lb_end[0] == pytest.approx(b_start_along + wedge_length, abs=1e-9)
     assert lb_start[0] == pytest.approx(entry_offset + wedge_length + PAIR_CROSS_GAP, abs=1e-9)
-    assert lb_end[0] == pytest.approx(entry_offset + 2 * wedge_length + PAIR_CROSS_GAP, abs=1e-9)
     assert _local(second.center, EXIT_XY, d)[1] == pytest.approx(
         half_gap - width / 2, abs=1e-9
     )
@@ -155,10 +159,20 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     laterals = [_local(v, EXIT_XY, d)[1] for v in second.vertices()]
     assert min(laterals) == pytest.approx(half_gap - width, abs=1e-9)
     assert max(laterals) == pytest.approx(half_gap, abs=1e-9)
+    # Base gap zero: both base edges meet on the travel axis.
+    a_base_lateral = max(_local(v, EXIT_XY, d)[1] for v in first.vertices())
+    b_base_lateral = min(laterals)
+    assert b_base_lateral - a_base_lateral == pytest.approx(PAIR_BASE_GAP, abs=1e-9)
+    assert a_base_lateral == pytest.approx(0.0, abs=1e-9)
+    assert b_base_lateral == pytest.approx(0.0, abs=1e-9)
 
-    # Along-travel gap between A's far end and B's near end; total pair span.
-    assert lb_start[0] - la_end[0] == pytest.approx(PAIR_CROSS_GAP, abs=1e-9)
-    assert pair.pair_length == pytest.approx(2 * wedge_length + PAIR_CROSS_GAP, abs=1e-9)
+    # Longitudinal overlap: A's far end is L * PAIR_OVERLAP past B's near end.
+    assert la_end[0] - lb_start[0] == pytest.approx(
+        wedge_length * PAIR_OVERLAP, abs=1e-9
+    )
+    assert la_end[0] - lb_start[0] == pytest.approx(168.0, abs=1e-9)
+    assert pair.pair_length == pytest.approx(wedge_length * (2.0 - PAIR_OVERLAP), abs=1e-9)
+    assert pair.pair_length == pytest.approx(728.0, abs=1e-9)
     assert pair.pair_length == pytest.approx(lb_end[0] - la_start[0], abs=1e-9)
 
     # Ridge top height difference between the two wedges.
@@ -187,7 +201,7 @@ def test_crossover_lands_inside_second_face(
     assert isinstance(cross, Crossover)
     assert cross.forward_speed == pytest.approx(entry_speed * BOOST, abs=1e-9)
 
-    origin = first.vertices()[1]  # A ridge_top_end
+    origin = _ridge_top_mid(first)  # A ridge_top_mid (start of the overlap window)
     ridge_start = second.vertices()[0]  # B ridge_top_start
     base_dir = second.base_dir
     point = cross.point
@@ -232,13 +246,41 @@ def test_crossover_lands_inside_second_face(
 
 
 @pytest.mark.parametrize("name,entry_speed,slope_deg,entry_offset", PRESET_CASES)
+def test_late_crossover_lands_inside_second_face(
+    name: str, entry_speed: float, slope_deg: float, entry_offset: float
+) -> None:
+    pair, d = _build(entry_speed=entry_speed, slope_deg=slope_deg, entry_offset=entry_offset)
+    cross = pair.crossover(entry_speed, launch="late")
+    assert cross.forward_speed == pytest.approx(entry_speed * BOOST, abs=1e-9)
+    assert cross.lateral_speed < PAIR_LATERAL_SPEED_MAX
+
+    second = pair.second
+    ridge_start = second.vertices()[0]
+    base_dir = second.base_dir
+    point = cross.point
+    delta = (point[0] - ridge_start[0], point[1] - ridge_start[1])
+    along = delta[0] * d[0] + delta[1] * d[1]
+    lateral = delta[0] * base_dir[0] + delta[1] * base_dir[1]
+    ridge_top_z = second.center[2] + second.height / 2
+    assert lateral == pytest.approx(PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT, abs=1e-6)
+    assert point[2] == pytest.approx(
+        ridge_top_z - lateral * tan(radians(slope_deg)), abs=1e-6
+    )
+    assert second.aabb.contains_point(point)
+    assert lateral >= RAMP_LANDING_MARGIN
+    assert second.base_width - lateral >= RAMP_LANDING_MARGIN
+    assert along >= RAMP_LANDING_MARGIN
+    assert second.length - along >= RAMP_LANDING_MARGIN
+
+
+@pytest.mark.parametrize("name,entry_speed,slope_deg,entry_offset", PRESET_CASES)
 def test_crossover_clearance_and_near_end_height(
     name: str, entry_speed: float, slope_deg: float, entry_offset: float
 ) -> None:
     pair, d = _build(entry_speed=entry_speed, slope_deg=slope_deg, entry_offset=entry_offset)
     first, second = pair.ramps
     cross = pair.crossover(entry_speed)
-    origin = first.vertices()[1]
+    origin = _ridge_top_mid(first)
     ridge_start = second.vertices()[0]
     ridge_top_z = second.center[2] + second.height / 2
     right = (d[1], -d[0])
@@ -278,9 +320,9 @@ def test_crossover_clearance_and_near_end_height(
     assert tail[-1] == pytest.approx(0.0, abs=1e-6)
     assert all(tail[index + 1] < tail[index] for index in range(len(tail) - 1))
 
-    # Rider crosses B's near-end ridge top at least 20 u above it.
-    s_near = PAIR_CROSS_GAP / cross.forward_speed
-    assert rider_z(s_near) - ridge_top_z >= 20.0
+    # B's near ridge end shares the along-travel station of A's middle, so the
+    # rider leaves A PAIR_CROSS_DROP above B's ridge top.
+    assert origin[2] - ridge_top_z >= 20.0
 
 
 def test_headings_preserve_local_geometry() -> None:
@@ -312,14 +354,10 @@ def test_invalid_inputs_raise_value_error() -> None:
         d=(1.0, 0.0),
         exit_xy=EXIT_XY,
         entry_offset=64.0,
-        ramp_length=RAMP_LENGTH,
         base_width=BASE_WIDTH,
         slope_deg=50.0,
     )
 
-    for ramp_length in (0.0, -1.0):
-        with pytest.raises(ValueError):
-            build_ramp_pair(**{**base, "ramp_length": ramp_length})
     for base_width in (0.0, -128.0):
         with pytest.raises(ValueError):
             build_ramp_pair(**{**base, "base_width": base_width})
@@ -330,11 +368,12 @@ def test_invalid_inputs_raise_value_error() -> None:
         with pytest.raises(ValueError):
             build_ramp_pair(**{**base, "d": d})
 
+    assert pair_wedge_length() == PAIR_WEDGE_LENGTH == 448.0
+    pair, _ = _build()
     with pytest.raises(ValueError):
-        pair_wedge_length(0.0)
+        pair.crossover(380.0, launch="unknown")
     with pytest.raises(ValueError):
-        pair_wedge_length(-10.0)
-    assert pair_wedge_length(RAMP_LENGTH) == 256.0
+        pair.crossover(380.0, launch="")
 
 
 def test_deterministic_frozen_and_pair_validation() -> None:

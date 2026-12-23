@@ -18,10 +18,9 @@ from functools import lru_cache
 from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.ballistics import RAMP_LANDING_MARGIN
 from bhop_gen.geometry.ramp_pair import (
-    PAIR_CROSS_GAP,
     PAIR_LATERAL_SPEED_MAX,
     RampPair,
-    _ridge_top_end,
+    _ridge_top_mid,
 )
 from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.reachability import check_trajectory
@@ -140,13 +139,17 @@ def test_lateral_speed_flags_a_shallow_crossover() -> None:
 
     # Lowering A's ridge top shortens the ballistic fall, so the constant lateral
     # displacement |PAIR_LATERAL_SHIFT| is covered in less time: v_lat rises.
-    # A is also pushed PAIR_CROSS_GAP forward, up to B's near ridge end, so the
-    # short hop still lands well inside B's face and only the speed rule fires.
+    # A is also pushed forward until its middle launch aligns with B's near
+    # ridge end, so the short hop still lands inside B's face from both
+    # launches and only the speed rule fires.
     travel = pair.first.ridge_dir
+    a_mid = _ridge_top_mid(pair.first)
+    b_start = pair.second.vertices()[0]
+    align = (b_start[0] - a_mid[0]) * travel[0] + (b_start[1] - a_mid[1]) * travel[1]
     low = _ramp(
         pair.first,
-        dx=travel[0] * PAIR_CROSS_GAP,
-        dy=travel[1] * PAIR_CROSS_GAP,
+        dx=travel[0] * align,
+        dy=travel[1] * align,
         dz=-LATERAL_DROP,
     )
     shallow = RampPair(first=low, second=pair.second)
@@ -192,9 +195,9 @@ def test_crossover_flags_an_obstacle_in_the_corridor() -> None:
     trajectory, index, pair = _first_case()
     assert _findings(trajectory, index) == {}, "control must be clean"
 
-    # Independent corridor reconstruction: A's ridge-top far end -> crossover point.
-    cross = pair.crossover(trajectory.params.ramp_entry_speed)
-    corridor = Aabb.from_points([_ridge_top_end(pair.first), cross.point])
+    # Independent corridor reconstruction: A's ridge-top middle -> crossover point.
+    cross = pair.crossover(trajectory.params.ramp_entry_speed, launch="mid")
+    corridor = Aabb.from_points([_ridge_top_mid(pair.first), cross.point])
     size = (32.0, 32.0, 32.0)
     obstacle = Platform(
         index=len(trajectory.platforms),
@@ -213,6 +216,31 @@ def test_crossover_flags_an_obstacle_in_the_corridor() -> None:
     assert violation.data["obstacle"] == f"platform {obstacle.index}"
     assert violation.data["clearance"] == trajectory.params.clearance
     assert violation.message and "crossover corridor" in violation.message
+
+
+def test_late_launcher_fall_off_is_flagged_when_b_is_shifted() -> None:
+    trajectory, index, pair = _first_case()
+    travel = pair.first.ridge_dir
+    shift = 48.0
+    moved = RampPair(
+        first=pair.first,
+        second=_ramp(
+            pair.second,
+            dx=-travel[0] * shift,
+            dy=-travel[1] * shift,
+        ),
+    )
+    report = check_trajectory(_with_pair(trajectory, index, moved), preset=PRESET)
+    face = [
+        v
+        for v in report.violations
+        if v.segment_index == index and v.code == "ramp_pair_face_margin"
+    ]
+    mid = [v for v in face if v.data["launch"] == "mid"]
+    late = [v for v in face if v.data["launch"] == "late"]
+    assert not mid, "the middle launch stays inside B after the shift"
+    assert late, "the late launch falls off B's far end"
+    assert late[0].data["margin"] < RAMP_LANDING_MARGIN
 
 
 # --- rule 3: ramp_pair_landing_margin ---------------------------------------

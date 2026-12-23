@@ -12,7 +12,7 @@ from .hops import _ascent_hop, _descent_hop
 from .mathutil import ray_exit, unit_direction, wrap_angle
 from .model import Platform, Segment, Trajectory, TrajectoryError
 from .params import TrajectoryParams
-from .plan_kinds import _plan_chutes, _plan_ramp_pairs, _plan_wave_kinds
+from .plan_kinds import _plan_chutes, _plan_wave_kinds
 from .presets import (
     _landing_size,
     spawn_footprint,
@@ -85,10 +85,10 @@ def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ram
 
 
 def _pair_due(course: _Course, seg_index: int) -> bool:
-    """True while a map of ``PAIR_MIN_MAP_COUNT``+ platforms still owes its first pair.
+    """True while a map of ``PAIR_MIN_MAP_COUNT``+ platforms still owes its pair.
 
-    The debt is collected on the first ramp descent segment that fits a pair;
-    planned pairs are unaffected, so pairs stay rare after the first one.
+    A map owes exactly one pair: the debt is collected on the first ramp descent
+    segment that fits a pair, and once committed no further pair is placed.
     """
     from ..ramp_pair import PAIR_MIN_MAP_COUNT  # ramp_pair imports ramps: keep this local
 
@@ -102,9 +102,15 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
     spec = course.specs[seg_index]
     rides_ramp = spec.descent and course.kinds[seg_index]
     sticky = not course.pairs and _pair_due(course, seg_index)
-    is_pair = rides_ramp and (sticky or seg_index in course.pair_segments)
+    is_pair = rides_ramp and sticky
     is_chute = (spec.descent and seg_index > 0 and not rides_ramp
                 and seg_index in course.chute_segments)
+    # The hop leaving the landing platform after a committed chute carries the
+    # chute's horizontal exit speed instead of the flat preset entry speed.
+    prev_chute = next((chute for index, chute in course.chutes
+                       if index == seg_index - 1), None)
+    entry_speed = (None if prev_chute is None
+                   else prev_chute.exit_speed(params.ramp_entry_speed))
     for attempt in range(params.max_attempts):
         # A planned chute is attempted only for the first half of the attempts;
         # after that it degrades to a plain hop. A chute that does not fit must
@@ -114,14 +120,21 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
             is_chute = False
         if spec.descent:
             hop = _descent_hop(rng, params, seg_index, rides_ramp or is_chute,
-                               course.yaw_sign, course.yaw_run, is_pair=is_pair)
+                               course.yaw_sign, course.yaw_run, is_pair=is_pair,
+                               entry_speed=entry_speed)
             if seg_index == 0:
                 rides_ramp = False
         else:
-            hop = _ascent_hop(rng, params, spec, course.yaw_sign, course.yaw_run)
+            hop = _ascent_hop(rng, params, spec, course.yaw_sign, course.yaw_run,
+                              entry_speed=entry_speed)
         if hop is None:
             continue
         drop, turn, gap = hop
+        if is_chute:
+            # The chute geometry fixes the descent: override the drawn drop
+            # after _descent_hop so the RNG stream stays unchanged.
+            from ..chute import CHUTE_DROP  # chute imports ramps: keep this local
+            drop = CHUTE_DROP
         heading, turn = _segment_heading(course, seg_index, spec, turn)
         prev = course.chain[-1]
         d = unit_direction(heading)
@@ -129,7 +142,7 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
         built = _candidate_options(course, seg_index, spec, rides_ramp or is_chute,
                                    heading, d, exit_dist, drop, gap, is_pair=is_pair,
                                    is_chute=is_chute)
-        if built is None and is_pair and sticky and seg_index not in course.pair_segments:
+        if built is None and is_pair and sticky:
             # The owed pair does not fit here: the segment degrades to a single
             # ramp and the debt moves on to the next eligible segment.
             built = _candidate_options(course, seg_index, spec, rides_ramp,
@@ -153,12 +166,11 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
 def _attempt_course(params: TrajectoryParams, rng: random.Random, specs: list, kinds: list,
                     start_size: Vec3, size: Vec3, landing_size: Vec3,
                     total_segments: int, checkpoints: Tuple[int, ...],
-                    pair_segments: frozenset[int] = frozenset(),
                     chute_segments: frozenset[int] = frozenset()) -> _Course | None:
     """One full chain attempt; None when a segment runs out of candidates."""
     course = _Course(params=params, rng=rng, specs=specs, kinds=kinds,
                      checkpoints=checkpoints, size=size, landing_size=landing_size,
-                     pair_segments=pair_segments, chute_segments=chute_segments)
+                     chute_segments=chute_segments)
     course.chain.append(
         Platform(
             index=0, center=(0.0, 0.0, 0.0), size=start_size, heading=0.0,
@@ -197,13 +209,11 @@ def _generate_waves(
     plans = _plan_wave_tiers(total_segments, params, rng)
     specs, tier_segments = _flatten_tier_plan(plans, params)
     kinds, decks = _plan_wave_kinds(total_segments, params, specs, rng)
-    pair_segments = frozenset(_plan_ramp_pairs(kinds, specs, params))
     chute_segments = frozenset(_plan_chutes(kinds, specs, params))
     restarts = 0
     while True:
         course = _attempt_course(params, rng, specs, kinds, start_size, size,
                                  landing_size, total_segments, checkpoints,
-                                 pair_segments=pair_segments,
                                  chute_segments=chute_segments)
         if course is not None:
             break

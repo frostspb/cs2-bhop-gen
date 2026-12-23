@@ -7,8 +7,8 @@ reported as ``warning`` findings:
   ``PAIR_LATERAL_SPEED_MAX``.
 * ``ramp_pair_face_margin``: the crossover landing point keeps
   ``RAMP_LANDING_MARGIN`` from B's ridge line, its base edge and both ridge ends.
-* ``ramp_pair_crossover``: the corridor AABB between A's ridge-top far end and
-  the crossover point keeps ``params.clearance`` from every platform other than
+* ``ramp_pair_crossover``: the corridor AABB between the launch point on A's
+  ridge top and the crossover point keeps ``params.clearance`` from every platform other than
   the departure and landing platforms, from every other wedge (single ramps and
   both wedges of the other pairs) and from every other solid reported by
   :func:`_extra_obstacles`.  ``_extra_obstacles`` returns only real solids today
@@ -53,10 +53,11 @@ def _crossover_obstacle(
     pair: RampPair,
     trajectory: Trajectory,
     ignored_platforms: tuple[int, ...],
+    launch: str,
 ) -> str | None:
     """Label of the first solid closer than ``params.clearance`` to the corridor, or None."""
     clearance = trajectory.params.clearance
-    corridor = pair.corridor_aabb(trajectory.params.ramp_entry_speed)
+    corridor = pair.corridor_aabb(trajectory.params.ramp_entry_speed, launch)
     for platform in trajectory.platforms:
         if platform.index in ignored_platforms:
             continue
@@ -89,52 +90,70 @@ def _check_ramp_pairs(
         segment = segments[index]
         departure = platforms[segment.start]
         landing = platforms[segment.end]
-        cross = pair.crossover(params.ramp_entry_speed)
-        if cross.lateral_speed > PAIR_LATERAL_SPEED_MAX + _EPS:
-            violations.append(
-                Violation(
-                    "ramp_pair_lateral_speed",
-                    index,
-                    (
-                        f"segment {index}: ramp pair crossover lateral speed "
-                        f"{cross.lateral_speed:.1f} > {PAIR_LATERAL_SPEED_MAX:.0f}"
-                    ),
-                    {"lateral_speed": cross.lateral_speed, "max": PAIR_LATERAL_SPEED_MAX},
-                    severity="warning",
+        # Sweep both launches: the middle of A (the intended crossover) and A's
+        # far end (a late rider must still land on B's face, not fall off).
+        for launch in ("mid", "late"):
+            cross = pair.crossover(params.ramp_entry_speed, launch)
+            if cross.lateral_speed > PAIR_LATERAL_SPEED_MAX + _EPS:
+                violations.append(
+                    Violation(
+                        "ramp_pair_lateral_speed",
+                        index,
+                        (
+                            f"segment {index}: ramp pair {launch} crossover lateral speed "
+                            f"{cross.lateral_speed:.1f} > {PAIR_LATERAL_SPEED_MAX:.0f}"
+                        ),
+                        {
+                            "lateral_speed": cross.lateral_speed,
+                            "max": PAIR_LATERAL_SPEED_MAX,
+                            "launch": launch,
+                        },
+                        severity="warning",
+                    )
                 )
-            )
-        face_margin = _face_margin(pair, cross.point)
-        if face_margin < RAMP_LANDING_MARGIN - _EPS:
-            violations.append(
-                Violation(
-                    "ramp_pair_face_margin",
-                    index,
-                    (
-                        f"segment {index}: ramp pair crossover point has {face_margin:.1f} u "
-                        f"face margin (< {RAMP_LANDING_MARGIN:.0f})"
-                    ),
-                    {"margin": face_margin, "point": cross.point, "second": pair.second},
-                    severity="warning",
+            face_margin = _face_margin(pair, cross.point)
+            if face_margin < RAMP_LANDING_MARGIN - _EPS:
+                violations.append(
+                    Violation(
+                        "ramp_pair_face_margin",
+                        index,
+                        (
+                            f"segment {index}: ramp pair {launch} crossover point has "
+                            f"{face_margin:.1f} u face margin (< {RAMP_LANDING_MARGIN:.0f})"
+                        ),
+                        {
+                            "margin": face_margin,
+                            "point": cross.point,
+                            "second": pair.second,
+                            "launch": launch,
+                        },
+                        severity="warning",
+                    )
                 )
+            hit = _crossover_obstacle(
+                pair,
+                trajectory,
+                (segment.start, segment.end),
+                launch,
             )
-        hit = _crossover_obstacle(
-            pair,
-            trajectory,
-            (segment.start, segment.end),
-        )
-        if hit is not None:
-            violations.append(
-                Violation(
-                    "ramp_pair_crossover",
-                    index,
-                    (
-                        f"segment {index}: ramp pair crossover corridor hits {hit} closer "
-                        f"than clearance {params.clearance:.0f}"
-                    ),
-                    {"obstacle": hit, "clearance": params.clearance, "point": cross.point},
-                    severity="warning",
+            if hit is not None:
+                violations.append(
+                    Violation(
+                        "ramp_pair_crossover",
+                        index,
+                        (
+                            f"segment {index}: ramp pair {launch} crossover corridor hits {hit} "
+                            f"closer than clearance {params.clearance:.0f}"
+                        ),
+                        {
+                            "obstacle": hit,
+                            "clearance": params.clearance,
+                            "point": cross.point,
+                            "launch": launch,
+                        },
+                        severity="warning",
+                    )
                 )
-            )
         target_z = departure.center[2] - segment.drop
         hop = landing_point(
             pair_exit_origin(pair),

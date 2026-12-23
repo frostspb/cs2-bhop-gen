@@ -3,6 +3,7 @@ import pytest
 from bhop_gen.geometry.aabb import min_clearance, overlap
 from bhop_gen.geometry.ramps import SurfRamp, landing_point
 from bhop_gen.geometry.trajectory import (
+    DEFAULT_FIRST_GAP_MIN,
     RAMP_EDGE_CLEARANCE,
     RAMP_LANDING_MARGIN,
     TrajectoryError,
@@ -70,7 +71,7 @@ def test_segment_properties():
     # drop); the straight warm-up hop off platform 0 is capped by first_gap_max.
     for index, segment in enumerate(traj.segments):
         if index == 0:
-            assert 0.0 < segment.gap <= P.first_gap_max
+            assert DEFAULT_FIRST_GAP_MIN <= segment.gap <= P.first_gap_max
             continue
         assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
         
@@ -353,7 +354,7 @@ def test_ramp_geometry_and_landing():
         if index in ramp_indices:
             continue
         if index == 0:
-            assert 0.0 < segment.gap <= P.first_gap_max
+            assert DEFAULT_FIRST_GAP_MIN <= segment.gap <= P.first_gap_max
             continue
         assert P.gap[0] <= segment.gap <= max_gap_for(segment.drop, P.gap[1])
 

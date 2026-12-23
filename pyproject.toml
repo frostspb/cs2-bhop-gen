@@ -33,7 +33,7 @@ max-statements = 50
 # the complexity limits and are waived by file until they are decomposed one by
 # one (behaviour is pinned by tests and golden hashes). The set is pinned by
 # tests/test_code_health.py (COMPLEXITY_ONLY).
-"src/bhop_gen/geometry/ramps.py" = ["PLR0912", "PLR0915"]
+"src/bhop_gen/geometry/wedge_mesh.py" = ["PLR0912", "PLR0915"]
 
 # Tests arrange long fixtures; complexity limits target production code.
 "tests/*" = ["PLR0912", "PLR0915", "E501"]

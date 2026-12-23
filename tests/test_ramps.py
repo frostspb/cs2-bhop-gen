@@ -10,12 +10,14 @@ from bhop_gen.geometry.aabb import Aabb, clearance
 from bhop_gen.geometry.mesh import fmt_float, mesh_world_aabb
 from bhop_gen.geometry.ramps import (
     BOOST,
-    PROTOTYPE_ROTATION,
     SLOPE_MAX,
     SLOPE_MIN,
     SurfRamp,
     flight_time,
     landing_point,
+)
+from bhop_gen.geometry.wedge_mesh import (
+    PROTOTYPE_ROTATION,
     wedge_mesh,
     wedge_prototype,
 )

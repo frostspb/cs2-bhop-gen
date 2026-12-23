@@ -84,6 +84,7 @@ from .constants import DEFAULT_ASCENT_OFFSET as DEFAULT_ASCENT_OFFSET
 from .constants import DEFAULT_ASCENT_RAMP_RISE as DEFAULT_ASCENT_RAMP_RISE
 from .constants import DEFAULT_CLEARANCE_Z as DEFAULT_CLEARANCE_Z
 from .constants import DEFAULT_FIRST_GAP_MAX as DEFAULT_FIRST_GAP_MAX
+from .constants import DEFAULT_FIRST_GAP_MIN as DEFAULT_FIRST_GAP_MIN
 from .constants import DEFAULT_WAVE_LEN as DEFAULT_WAVE_LEN
 from .constants import FINISH_SIZE as FINISH_SIZE
 from .constants import GAP_REFERENCE_DROP as GAP_REFERENCE_DROP
@@ -120,7 +121,6 @@ from .params import TrajectoryParams as TrajectoryParams
 from .plan import plan_segment_kinds as plan_segment_kinds
 from .plan_kinds import CHUTE_PROB as CHUTE_PROB
 from .plan_kinds import _plan_chutes as _plan_chutes
-from .plan_kinds import _plan_ramp_pairs as _plan_ramp_pairs
 from .plan_kinds import _plan_wave_kinds as _plan_wave_kinds
 from .presets import PRESETS as PRESETS
 from .presets import Difficulty as Difficulty

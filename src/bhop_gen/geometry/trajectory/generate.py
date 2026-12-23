@@ -11,6 +11,7 @@ from ..aabb import Aabb, Vec2, Vec3, min_clearance, overlap
 from ..ballistics import (
     FIRST_HOP_V_ENTRY,
 )
+from .constants import DEFAULT_FIRST_GAP_MIN
 from .generate_ramp import _flat_hop, _ramp_hop
 from .mathutil import ray_exit, unit_direction
 from .model import Platform, Segment, Trajectory, TrajectoryError
@@ -103,7 +104,7 @@ def _draw_gap(course: _Course, seg_index: int, rides_ramp: bool, drop: float) ->
     speed = FIRST_HOP_V_ENTRY if seg_index == 0 else params.v_entry
     if seg_index == 0:
         upper = min(params.first_gap_max, max_gap_for(drop, params.gap[1]))
-        gap_lo = 0.0
+        gap_lo = min(DEFAULT_FIRST_GAP_MIN, upper)
     else:
         # Uphill hops cannot reach gap[0]: the slope-capped upper bound is
         # already below it, so they aim at the lower half of the reach instead

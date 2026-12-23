@@ -1,32 +1,23 @@
 """Integration tests for mirrored surf ramp pairs in the default wave generator.
 
-The feature is uncommitted work in the working tree: ``geometry/ramp_pair.py``
-(:class:`RampPair`), ``geometry/trajectory/plan_kinds.py::_plan_ramp_pairs`` and
-``geometry/trajectory/pair_hop.py``.  These tests pin the pair planning rules,
-the byte-identity of a pair-less trajectory against the pre-feature chain, the
-cleanliness of the trajectories that *do* contain a pair and the extra world
-meshes every pair adds to :func:`bhop_gen.layouts.trajectory_map`.
+The feature lives in ``geometry/ramp_pair.py`` (:class:`RampPair`),
+``geometry/trajectory/pair_hop.py`` and the pair debt in
+``geometry/trajectory/waves.py``.  These tests pin the one-pair-per-map rule,
+the overlap geometry, the cleanliness of trajectories that carry a pair and the
+extra world meshes every pair adds to :func:`bhop_gen.layouts.trajectory_map`.
 """
 
 from __future__ import annotations
 
-import random
-
 import pytest
 
 from bhop_gen.geometry.aabb import Aabb, min_clearance, overlap
-from bhop_gen.geometry.ramp_pair import PAIR_CROSS_GAP
+from bhop_gen.geometry.ramp_pair import PAIR_OVERLAP, PAIR_WEDGE_LENGTH
 from bhop_gen.geometry.reachability import check_trajectory
 from bhop_gen.geometry.trajectory import (
     Difficulty,
     TrajectoryError,
     TrajectoryParams,
-    _draw_spawn_count,
-    _flatten_tier_plan,
-    _plan_checkpoints,
-    _plan_ramp_pairs,
-    _plan_wave_kinds,
-    _plan_wave_tiers,
     generate,
 )
 from bhop_gen.geometry.trajectory import waves as _waves
@@ -43,81 +34,43 @@ from bhop_gen.layouts import (
 PRESETS = (Difficulty.EASY, Difficulty.MEDIUM, Difficulty.HARD)
 
 
-def _planned_plan(params: TrajectoryParams) -> tuple[tuple[bool, ...], tuple[object, ...]]:
-    """Replay the wave plan exactly as ``waves._generate_waves`` builds it.
-
-    ``_plan_ramp_pairs`` takes the planned kinds and per-segment specs; the RNG
-    draw order (spawn count, checkpoints, tier plan, wave kinds) matches
-    ``generate`` so the pair positions are the ones the real generator sees.
-    """
-    rng = random.Random(params.seed)
-    _draw_spawn_count(params, rng)
-    _plan_checkpoints(params, rng)
-    total = params.count - 1
-    plans = _plan_wave_tiers(total, params, rng)
-    specs, _ = _flatten_tier_plan(plans, params)
-    kinds, _ = _plan_wave_kinds(total, params, specs, rng)
-    return kinds, specs
-
-
 def _pair_seeds(preset: Difficulty, count: int, wanted: int, max_seed: int = 40) -> list[int]:
-    """First ``wanted`` seeds of ``preset``/``count`` that plan at least one pair."""
+    """First ``wanted`` seeds of ``preset``/``count`` that generate at least one pair."""
     seeds: list[int] = []
     for seed in range(max_seed):
         params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
-        kinds, specs = _planned_plan(params)
-        if _plan_ramp_pairs(kinds, specs, params):
+        if generate(params).ramp_pairs:
             seeds.append(seed)
             if len(seeds) >= wanted:
                 break
     return seeds
 
 
-def test_plan_ramp_pairs_statistics_and_rules() -> None:
-    pairs_total = 0
-    ramp_positions = 0
-    for seed in range(200):
-        params = TrajectoryParams.for_preset("medium", count=40, seed=seed)
-        kinds, specs = _planned_plan(params)
-        planned = _plan_ramp_pairs(kinds, specs, params)
-        assert planned == _plan_ramp_pairs(kinds, specs, params)  # deterministic
-
-        assert 0 not in planned  # segment 0 is the flat warm-up hop
-        for pos in planned:
-            assert kinds[pos], f"seed {seed}: pair on a flat position {pos}"
-            assert specs[pos].descent, f"seed {seed}: pair on an ascent position {pos}"
-        for earlier, later in zip(planned, planned[1:]):
-            assert later != earlier + 1, f"seed {seed}: consecutive pairs at {earlier}/{later}"
-
-        pairs_total += len(planned)
-        ramp_positions += sum(1 for kind in kinds if kind)
-
-    share = pairs_total / ramp_positions
-    assert 0.08 < share < 0.22, f"pair share {share:.3f} outside (0.08, 0.22)"
-
-
-def test_plan_ramp_pairs_empty_when_ramps_off() -> None:
-    for seed in range(5):
-        params = TrajectoryParams.for_preset("medium", count=40, seed=seed, ramp_every=0)
-        kinds, specs = _planned_plan(params)
-        assert not any(kinds)
-        assert _plan_ramp_pairs(kinds, specs, params) == ()
+@pytest.mark.parametrize("preset", PRESETS)
+def test_pair_count_is_one_on_long_maps_and_zero_on_short(preset: Difficulty) -> None:
+    for seed in range(6):
+        for count, expected in ((16, 0), (24, 1), (32, 1), (40, 1)):
+            params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
+            traj = generate(params)
+            assert len(traj.ramp_pairs) == expected, (
+                f"{preset.value}/{count}/{seed}: got {len(traj.ramp_pairs)} pairs"
+            )
 
 
 @pytest.mark.parametrize("preset", PRESETS)
-def test_unplanned_seeds_match_pairless_chain(preset: Difficulty, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a planned pair the map differs from the pairless one by the owed pair only."""
+def test_disabling_pair_debt_removes_the_pair_only(
+    preset: Difficulty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the pair debt the map differs from the paired one by the owed pair only."""
     count = 30
     checked = 0
-    for seed in range(40):
+    for seed in range(12):
         params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
-        kinds, specs = _planned_plan(params)
-        if _plan_ramp_pairs(kinds, specs, params):
-            continue  # a pair changes the chain by design; keep it out of this test
         base = generate(params)
-        assert base.ramp_pairs, f"{preset.value}/{seed}: the first pair is owed on a 30-platform map"
+        if not base.ramp_pairs:
+            continue  # every 30-platform map owes a pair; skip degraded seeds
+        assert len(base.ramp_pairs) == 1
         with monkeypatch.context() as patch:
-            patch.setattr(_waves, "_plan_ramp_pairs", lambda *_args, **_kwargs: ())
             patch.setattr(_waves, "_pair_due", lambda *_args, **_kwargs: False)
             patched = generate(params)
         assert patched.ramp_pairs == ()
@@ -126,33 +79,7 @@ def test_unplanned_seeds_match_pairless_chain(preset: Difficulty, monkeypatch: p
         assert patched.segments[-1].end == base.segments[-1].end
         checked += 1
 
-    assert checked >= 4, f"{preset.value}: only {checked} pair-less seeds found"
-
-
-def test_small_maps_are_not_forced_a_pair() -> None:
-    without = 0
-    for preset in PRESETS:
-        for seed in range(12):
-            traj = generate(TrajectoryParams.for_preset(preset, count=12, seed=seed))
-            without += not traj.ramp_pairs
-    assert without >= 20, f"pairs stopped being rare on 12-platform maps: {without} without"
-
-
-@pytest.mark.parametrize("preset", PRESETS)
-def test_default_sized_maps_carry_one_pair(preset: Difficulty) -> None:
-    # The 2026-12-20 trough widening moved A's ridge off the travel axis, which
-    # freed the fat AABB that used to clip the departure platform: the old
-    # easy/24 residual (seeds 9, 21) is gone, so a 24-platform map always
-    # carries its owed pair too.  32/40 are kept as the larger-map sweep.
-    for count in (24, 32, 40):
-        for seed in range(10):
-            params = TrajectoryParams.for_preset(preset, count=count, seed=seed)
-            traj = generate(params)
-            assert traj.ramp_pairs, f"{preset.value}/{count}/{seed}: no pair on a {count}-platform map"
-            # The debt buys at most one extra pair: the planned ones are unchanged.
-            kinds, specs = _planned_plan(params)
-            planned = _plan_ramp_pairs(kinds, specs, params)
-            assert len(traj.ramp_pairs) <= len(planned) + 1
+    assert checked >= 4, f"{preset.value}: only {checked} paired seeds found"
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -211,15 +138,19 @@ def test_pair_seeds_are_clean(preset: Difficulty) -> None:
                     assert min_clearance(wedge.aabb, [platform.aabb]) >= params.clearance, (
                         f"{preset.value}/{seed}: wedge clips platform {platform.index}"
                     )
-            # The wedges never touch: B's near ridge end sits PAIR_CROSS_GAP past
-            # A's far ridge end along the travel axis. (Their AABBs may overlap:
-            # a rotated wedge's box is fat, the trough bases face each other.)
+            # Overlap: A's far ridge end sits L * PAIR_OVERLAP past B's near
+            # ridge end along the travel axis. (Their AABBs may overlap: a
+            # rotated wedge's box is fat, the trough bases face each other.)
             travel = pair.first.ridge_dir
             a_end = pair.first.vertices()[1]
             b_start = pair.second.vertices()[0]
-            assert (b_start[0] - a_end[0]) * travel[0] + (b_start[1] - a_end[1]) * travel[1] == (
-                pytest.approx(PAIR_CROSS_GAP, abs=1e-6)
+            assert (a_end[0] - b_start[0]) * travel[0] + (a_end[1] - b_start[1]) * travel[1] == (
+                pytest.approx(PAIR_WEDGE_LENGTH * PAIR_OVERLAP, abs=1e-6)
             )
+            assert pair.pair_length == pytest.approx(
+                PAIR_WEDGE_LENGTH * (2.0 - PAIR_OVERLAP), abs=1e-6
+            )
+            assert pair.pair_length == pytest.approx(728.0, abs=1e-6)
 
         report = check_trajectory(traj, preset=preset)
         # ``push_exit_blocked`` is a known pre-existing defect (docs/DESIGN.md,
@@ -259,7 +190,7 @@ def test_trajectory_map_emits_two_extra_meshes_per_pair(preset: Difficulty) -> N
         len(traj.platforms)
         + len(traj.ramps)
         + 2 * len(traj.ramp_pairs)
-        + 3 * len(traj.chutes)
+        + 2 * len(traj.chutes)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

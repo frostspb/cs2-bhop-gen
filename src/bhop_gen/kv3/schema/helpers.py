@@ -7,7 +7,7 @@ from functools import lru_cache
 from importlib.resources import files
 
 from bhop_gen.geometry.mesh import fmt_float
-from bhop_gen.geometry.ramps import wedge_prototype
+from bhop_gen.geometry.wedge_mesh import wedge_prototype
 from bhop_gen.kv3 import Attr, Element, parse, walk
 
 from .constants import (

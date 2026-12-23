@@ -76,6 +76,10 @@ def _push_receiver_options(
             ),
             (shaft_size, shaft_size, shaft_height),
         )
+        if shaft.max[2] > receiver.aabb.min[2]:
+            # Rounding in prev + (bottom - prev) can overshoot the receiver
+            # bottom by an ulp; the shaft top must never sit above it.
+            shaft = Aabb(shaft.min, (shaft.max[0], shaft.max[1], receiver.aabb.min[2]))
         launch = (prev.center[0], prev.center[1], prev.center[2])
         solution = solve_push(launch, receiver.aabb, samples=401)
         if solution is None:
@@ -128,10 +132,10 @@ def _candidate_solids_clear(
         return False
     if not _ramps_clear(candidate.aabb, earlier_ramps, clearance):
         return False
-    if candidate_ramp is not None and hasattr(candidate_ramp, "curbs"):
-        # A chute is a slide, not a wedge: the receiver abuts the chute exit by design
-        # (same top z), and the slab-vs-previous rule already lives in _chute_hop via
-        # footprint_distance, so the ridge-neighbour test does not apply to it.
+    if candidate_ramp is not None and hasattr(candidate_ramp, "exit_origin"):
+        # A V chute starts at the platform exit edge by design: its footprint is
+        # checked against the previous platform in _chute_hop, so the
+        # ridge-neighbour test that applies to single ramps and pairs does not.
         return True
     if candidate_ramp is None:
         return True
