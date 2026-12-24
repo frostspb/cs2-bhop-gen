@@ -190,7 +190,7 @@ def test_trajectory_map_emits_two_extra_meshes_per_pair(preset: Difficulty) -> N
         len(traj.platforms)
         + len(traj.ramps)
         + 2 * len(traj.ramp_pairs)
-        + 2 * len(traj.chutes)
+        + 3 * len(traj.chutes)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

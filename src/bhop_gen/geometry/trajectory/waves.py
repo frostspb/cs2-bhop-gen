@@ -72,8 +72,15 @@ def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ram
         course.ramps.append((seg_index, candidate_ramp))
         course.ramp_entries.append((seg_index, candidate_ramp, spec.tier))
     if shaft is not None:
+        from ..ballistics import push_solution, solve_push  # local: heavy import surface
         course.shafts.append((seg_index, shaft))
         course.shaft_prisms.append((seg_index, _shaft_exit_prism(shaft, candidate)))
+        entry = course.chain[-2]
+        launch = (shaft.center[0], shaft.center[1], entry.center[2])
+        solution = solve_push(launch, candidate.aabb)
+        if solution is None:
+            solution = push_solution(launch, candidate.center[2], candidate.center[:2])
+        course.push_arcs.append((seg_index, solution))
     course.headings.append(heading)
     sign = (turn > 0) - (turn < 0)
     if sign == 0:
@@ -110,7 +117,7 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
     prev_chute = next((chute for index, chute in course.chutes
                        if index == seg_index - 1), None)
     entry_speed = (None if prev_chute is None
-                   else prev_chute.exit_speed(params.ramp_entry_speed))
+                   else prev_chute.exit_speed(params.v_entry))
     for attempt in range(params.max_attempts):
         # A planned chute is attempted only for the first half of the attempts;
         # after that it degrades to a plain hop. A chute that does not fit must
@@ -133,8 +140,8 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
         if is_chute:
             # The chute geometry fixes the descent: override the drawn drop
             # after _descent_hop so the RNG stream stays unchanged.
-            from ..chute import CHUTE_DROP  # chute imports ramps: keep this local
-            drop = CHUTE_DROP
+            from ..chute import CHUTE_DROP, CHUTE_EXIT_DROP  # local: chute imports ramps
+            drop = CHUTE_DROP + CHUTE_EXIT_DROP
         heading, turn = _segment_heading(course, seg_index, spec, turn)
         prev = course.chain[-1]
         d = unit_direction(heading)
@@ -154,7 +161,8 @@ def _place_segment(course: _Course, seg_index: int) -> bool:
         chosen = _choose_candidate(options, candidate_ramp, prev, spec.tier,
                                    course.chain, course.platform_tiers, course.ramp_entries,
                                    course.ramp_solids, course.shafts, params,
-                                   shaft_prisms=course.shaft_prisms)
+                                   shaft_prisms=course.shaft_prisms,
+                                   push_arcs=course.push_arcs)
         if chosen is None:
             continue
         _commit_segment(course, seg_index, spec, chosen, candidate_ramp, rides_ramp,
@@ -210,15 +218,45 @@ def _generate_waves(
     specs, tier_segments = _flatten_tier_plan(plans, params)
     kinds, decks = _plan_wave_kinds(total_segments, params, specs, rng)
     chute_segments = frozenset(_plan_chutes(kinds, specs, params))
+    from ..ramp_pair import PAIR_MIN_MAP_COUNT  # local: ramp_pair imports ramps
+
+    require_top_chute = params.count >= PAIR_MIN_MAP_COUNT
+    top_tier = max((spec.tier for spec in specs), default=-1)
     restarts = 0
+    best_chute_course = None
+    best_chute_rank = (-1, -1)
+    last_course = None
     while True:
         course = _attempt_course(params, rng, specs, kinds, start_size, size,
                                  landing_size, total_segments, checkpoints,
                                  chute_segments=chute_segments)
-        if course is not None:
+        if course is None:
+            if restarts >= params.max_restarts:
+                if best_chute_course is not None:
+                    course = best_chute_course
+                    break
+                if last_course is not None:
+                    course = last_course
+                    break
+                raise TrajectoryError(f"no valid chain after {restarts} restarts: {params!r}")
+            restarts += 1
+            continue
+        if not require_top_chute:
             break
+        tiers = [specs[index].tier for index, _ in course.chutes]
+        if tiers and max(tiers) == top_tier:
+            break
+        if tiers:
+            rank = (max(tiers), len(tiers))
+            if rank > best_chute_rank:
+                best_chute_rank = rank
+                best_chute_course = course
+        last_course = course
         if restarts >= params.max_restarts:
-            raise TrajectoryError(f"no valid chain after {restarts} restarts: {params!r}")
+            # Top tier could not host a chute: accept the best committed-chute
+            # attempt (highest feasible tier), never a zero-chute one if possible.
+            course = best_chute_course if best_chute_course is not None else last_course
+            break
         restarts += 1
     return _assemble_waves(
         course.chain, course.segments, course.headings, course.ramps, course.shafts,

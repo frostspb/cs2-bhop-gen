@@ -226,8 +226,9 @@ def _pair_corridor_blocked(column: Aabb, trajectory: Trajectory) -> bool:
     clearance = trajectory.params.clearance
     entry_speed = trajectory.params.ramp_entry_speed
     return any(
-        min_clearance(pair.corridor_aabb(entry_speed), (column,)) < clearance
+        min_clearance(pair.corridor_aabb(entry_speed, launch), (column,)) < clearance
         for _, pair in trajectory.ramp_pairs
+        for launch in ("mid", "late")
     )
 
 

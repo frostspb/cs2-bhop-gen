@@ -177,6 +177,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
+        "ascent_height": 672.0,
     },
     Difficulty.HARD: {
         "gap": (160.0, 232.0),
@@ -194,6 +195,7 @@ PRESETS: dict[Difficulty, dict[str, object]] = {
         "checkpoint_every": (6, 8),
         "spawn_count": (6, 8),
         "ascent": "push",
+        "ascent_height": 832.0,
     },
 }
 

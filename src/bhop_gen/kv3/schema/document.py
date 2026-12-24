@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from collections import Counter
 
+from bhop_gen.geometry.brush_mesh import sheared_box_mesh
 from bhop_gen.geometry.mesh import Box, scale_box
 from bhop_gen.geometry.ramps import SurfRamp
 from bhop_gen.geometry.wedge_mesh import wedge_mesh
@@ -254,6 +255,22 @@ class MapDocument:
         later; ``None`` keeps the template material.
         """
         mesh = self._attach(scale_box(self._platform_prototype, box))
+        _set_mesh_material(mesh, material)
+        return mesh
+
+    def sheared_box(
+        self,
+        center: Vec3,
+        spans: tuple[Vec3, Vec3, Vec3],
+        material: str | None = None,
+    ) -> Element:
+        """World-level brush box mapped by the affine ``spans`` around ``center``.
+
+        Each span is the full world vector from the negative to the positive
+        face along a local template axis; this reuses the platform prototype
+        and :func:`sheared_box_mesh` for inclined solids.
+        """
+        mesh = self._attach(sheared_box_mesh(self._platform_prototype, center, spans))
         _set_mesh_material(mesh, material)
         return mesh
 

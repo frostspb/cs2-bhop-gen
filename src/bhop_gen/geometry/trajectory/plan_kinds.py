@@ -46,6 +46,10 @@ def _plan_chutes(
     Chutes are drawn from ``random.Random(f"chute:{seed}")`` so a trajectory
     without chutes keeps the platform hashes of the plain wave stream.  A chute
     never takes segment 0 (the flat warm-up hop), a ramp position or an ascent.
+    Every map with at least ``PAIR_MIN_MAP_COUNT`` platforms is guaranteed its
+    top tier can host a chute: every eligible top-tier descent not already
+    drawn is appended without consuming extra RNG, so the random stream stays
+    byte-identical.
     """
     rng = random.Random(f"chute:{params.seed}")
     planned: list[int] = []
@@ -54,7 +58,22 @@ def _plan_chutes(
             continue
         if rng.random() < CHUTE_PROB:
             planned.append(pos)
-    return tuple(planned)
+
+    from ..ramp_pair import PAIR_MIN_MAP_COUNT  # ramp_pair imports geometry modules
+
+    if params.count >= PAIR_MIN_MAP_COUNT and specs:
+        top = max(spec.tier for spec in specs)
+        taken = set(planned)
+        for pos, spec in enumerate(specs):
+            if (
+                spec.tier == top
+                and pos > 0
+                and spec.descent
+                and not kinds[pos]
+                and pos not in taken
+            ):
+                planned.append(pos)
+    return tuple(sorted(planned))
 
 
 def _plan_wave_decks(total: int, rng: random.Random) -> tuple[tuple[int, ...], ...]:

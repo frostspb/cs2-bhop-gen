@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Tuple
 
 from ..aabb import Aabb, Vec3
+from ..ballistics import PushSolution
 from .model import Platform, Segment
 from .params import TrajectoryParams
 
@@ -33,6 +34,7 @@ class _Course:
     platform_tiers: list[int] = field(default_factory=list)
     shafts: list[tuple[int, Aabb]] = field(default_factory=list)
     shaft_prisms: list[tuple[int, Aabb]] = field(default_factory=list)
+    push_arcs: list[tuple[int, PushSolution]] = field(default_factory=list)
     yaw_sign: int = 0
     yaw_run: int = 0
 

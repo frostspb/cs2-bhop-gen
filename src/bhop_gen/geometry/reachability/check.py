@@ -65,7 +65,7 @@ def check_trajectory(
     push_segments = _push_segments(trajectory)
     # The hop leaving the landing platform after a chute uses the chute exit speed.
     chute_speeds = {
-        index + 1: chute.exit_speed(trajectory.params.ramp_entry_speed)
+        index + 1: chute.exit_speed(trajectory.params.v_entry)
         for index, chute in trajectory.chutes
     }
 

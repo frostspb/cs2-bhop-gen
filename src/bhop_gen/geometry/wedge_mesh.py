@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import cos, radians, sin, sqrt
+from math import cos, radians, sin
 
 from bhop_gen.kv3 import Element, clone
 
@@ -10,21 +10,28 @@ from .mesh import (
     FACE_VERTEX_ARRAY,
     MESH_TYPE,
     VERTEX_ARRAY,
+    Matrix,
+    Vec3,
+    _cross,
+    _dot,
+    _face_loops,
     _format_vec3,
+    _int_array,
+    _mat_vec,
+    _normalize,
     _positions,
+    _scale,
     _stream_values,
+    _sub,
     _vec2,
     _vec3,
+    _vec4,
     _write_stream,
     find_meshes,
     fmt_float,
     set_origin,
 )
 from .ramps import SurfRamp
-
-Vec3 = tuple[float, float, float]
-Vec4 = tuple[float, float, float, float]
-Matrix = tuple[Vec3, Vec3, Vec3]
 
 #: Prototype -> canonical rotation ``P`` (rows): ``P(x, y, z) = (y, -x, z)``.
 #: Maps the prototype frame (ridge along local X, base towards +Y) to the
@@ -44,77 +51,6 @@ def wedge_prototype(root: Element) -> Element:
     if len(meshes) != 1:
         raise ValueError(f"expected exactly one {MESH_TYPE}, found {len(meshes)}")
     return meshes[0]
-
-
-def _vec4(value: str) -> Vec4:
-    x, y, z, w = (float(part) for part in value.split())
-    return (x, y, z, w)
-
-
-def _int_array(mesh: Element, key: str) -> list[int]:
-    mesh_data = mesh.get("meshData")
-    if not isinstance(mesh_data, Element):
-        raise ValueError(f"{MESH_TYPE} without a meshData element")
-    values = mesh_data.get(key)
-    if not isinstance(values, list):
-        raise ValueError(f"meshData without a {key!r} index array")
-    return [int(value) for value in values]
-
-
-def _face_loops(mesh: Element) -> list[list[tuple[int, int]]]:
-    """Per face, the ``(face-vertex row, corner vertex)`` pairs along its half-edge loop."""
-    edge_next = _int_array(mesh, "edgeNextIndices")
-    half_edge_row = _int_array(mesh, "edgeVertexDataIndices")
-    half_edge_vertex = _int_array(mesh, "edgeVertexIndices")
-    face_edge = _int_array(mesh, "faceEdgeIndices")
-    faces: list[list[tuple[int, int]]] = []
-    for start in face_edge:
-        loop: list[tuple[int, int]] = []
-        half_edge = start
-        while True:
-            if len(loop) > len(edge_next):
-                raise ValueError("face loop does not close")
-            loop.append((half_edge_row[half_edge], half_edge_vertex[half_edge]))
-            half_edge = edge_next[half_edge]
-            if half_edge == start:
-                break
-        faces.append(loop)
-    return faces
-
-
-def _mat_vec(matrix: Matrix, vector: Vec3) -> Vec3:
-    return (
-        matrix[0][0] * vector[0] + matrix[0][1] * vector[1] + matrix[0][2] * vector[2],
-        matrix[1][0] * vector[0] + matrix[1][1] * vector[1] + matrix[1][2] * vector[2],
-        matrix[2][0] * vector[0] + matrix[2][1] * vector[1] + matrix[2][2] * vector[2],
-    )
-
-
-def _sub(a: Vec3, b: Vec3) -> Vec3:
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _scale(vector: Vec3, factor: float) -> Vec3:
-    return (vector[0] * factor, vector[1] * factor, vector[2] * factor)
-
-
-def _dot(a: Vec3, b: Vec3) -> float:
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a: Vec3, b: Vec3) -> Vec3:
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _normalize(vector: Vec3) -> Vec3:
-    length = sqrt(_dot(vector, vector))
-    if length == 0.0:
-        raise ValueError("cannot normalize a zero-length vector")
-    return (vector[0] / length, vector[1] / length, vector[2] / length)
 
 
 def wedge_mesh(prototype: Element, ramp: SurfRamp) -> Element:

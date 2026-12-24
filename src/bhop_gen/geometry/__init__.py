@@ -9,10 +9,16 @@ from __future__ import annotations
 from .chute import CHUTE_DROP as CHUTE_DROP
 from .chute import CHUTE_ENTRY_LIP as CHUTE_ENTRY_LIP
 from .chute import CHUTE_EXIT_CLEARANCE as CHUTE_EXIT_CLEARANCE
+from .chute import CHUTE_EXIT_DROP as CHUTE_EXIT_DROP
+from .chute import CHUTE_FLOOR_THICKNESS as CHUTE_FLOOR_THICKNESS
+from .chute import CHUTE_FLOOR_WIDTH as CHUTE_FLOOR_WIDTH
 from .chute import CHUTE_LENGTH as CHUTE_LENGTH
-from .chute import CHUTE_WEDGE_WIDTH as CHUTE_WEDGE_WIDTH
+from .chute import CHUTE_PITCH_DEG as CHUTE_PITCH_DEG
+from .chute import CHUTE_WALL_HEIGHT as CHUTE_WALL_HEIGHT
+from .chute import CHUTE_WALL_THICKNESS as CHUTE_WALL_THICKNESS
 from .chute import CHUTE_WIDTH as CHUTE_WIDTH
 from .chute import Chute as Chute
+from .chute import ChuteBrush as ChuteBrush
 from .chute import build_chute as build_chute
 from .ramp_pair import BOOST as BOOST
 from .ramp_pair import PAIR_BASE_GAP as PAIR_BASE_GAP

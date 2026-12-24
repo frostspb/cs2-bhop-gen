@@ -26,16 +26,12 @@ def _push_receiver_options(
     """Receiver / shaft pairs for a push ascent, best first; falls back to an unclear arc."""
     axis = 0 if abs(d[0]) >= abs(d[1]) else 1
     sign = 1.0 if d[axis] >= 0.0 else -1.0
-    # The directed arc must clear the receiver's near edge: the
-    # receiver is a fixed 256 u footprint (per axis, never
-    # smaller than the base landing) and PUSH_EXIT_GAP keeps it
-    # off the shaft exit; the dense receiver-clear test below
-    # rejects an arc that still clips the near edge.
-    receiver_size = (
-        max(base_receiver_size[0], PUSH_RECEIVER_SIZE),
-        max(base_receiver_size[1], PUSH_RECEIVER_SIZE),
-        base_receiver_size[2],
-    )
+    # The directed arc must clear the receiver's near edge: the receiver is a
+    # fixed PUSH_RECEIVER_SIZE footprint (a wider base landing does not grow
+    # the receiver, keeping higher ascents solvable) and PUSH_EXIT_GAP keeps
+    # it off the shaft exit; the dense receiver-clear test below rejects an
+    # arc that still clips the near edge.
+    receiver_size = (PUSH_RECEIVER_SIZE, PUSH_RECEIVER_SIZE, base_receiver_size[2])
     options: list[tuple[Platform, Aabb | None]] = []
     fallback = None
     for shaft_size, push_gap in _push_shaft_gap_pairs():
@@ -133,9 +129,9 @@ def _candidate_solids_clear(
     if not _ramps_clear(candidate.aabb, earlier_ramps, clearance):
         return False
     if candidate_ramp is not None and hasattr(candidate_ramp, "exit_origin"):
-        # A V chute starts at the platform exit edge by design: its footprint is
-        # checked against the previous platform in _chute_hop, so the
-        # ridge-neighbour test that applies to single ramps and pairs does not.
+        # A U chute starts at the platform exit edge by design: its solids are
+        # checked in _chute_hop, so the ramp-neighbour test that applies to
+        # single ramps and pairs does not.
         return True
     if candidate_ramp is None:
         return True
@@ -197,6 +193,20 @@ def _shaft_clear(shaft: Aabb, candidate: Platform, candidate_ramp, chain, ramps,
     return _shaft_exit_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts)
 
 
+def _push_arcs_clear(candidate: Platform, candidate_ramp, push_arcs) -> bool:
+    """True when no committed push arc player AABB hits the new solids."""
+    if not push_arcs:
+        return True
+    from ..ballistics import push_arc_hit  # local: avoid widening the import surface
+
+    obstacles = [("candidate", candidate.aabb)]
+    if candidate_ramp is not None:
+        obstacles.append(("ramp", candidate_ramp.aabb))
+    return all(
+        push_arc_hit(solution, obstacles) is None for _, solution in push_arcs
+    )
+
+
 def _choose_candidate(
     options,
     candidate_ramp,
@@ -209,6 +219,7 @@ def _choose_candidate(
     shafts,
     params: TrajectoryParams,
     shaft_prisms: Sequence[Tuple[int, Aabb]] = (),
+    push_arcs=(),
 ) -> tuple[Platform, Aabb | None] | None:
     """First option clear of every solid (clearance, cross-tier, shaft exit prism).
 
@@ -247,6 +258,8 @@ def _choose_candidate(
         ):
             continue
         if any(overlap(candidate.aabb, prism) for _, prism in shaft_prisms):
+            continue
+        if not _push_arcs_clear(candidate, candidate_ramp, push_arcs):
             continue
         if shaft is not None and not _shaft_clear(shaft, candidate, candidate_ramp, chain, ramps, shafts):
             continue

@@ -15,6 +15,7 @@ from functools import lru_cache as lru_cache
 from importlib.resources import files as files
 from typing import Final as Final
 
+from bhop_gen.geometry.brush_mesh import sheared_box_mesh as sheared_box_mesh
 from bhop_gen.geometry.mesh import Box as Box
 from bhop_gen.geometry.mesh import fmt_float as fmt_float
 from bhop_gen.geometry.mesh import scale_box as scale_box

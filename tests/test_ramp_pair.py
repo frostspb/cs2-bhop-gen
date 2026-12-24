@@ -85,12 +85,12 @@ def _frame_samples(pair: RampPair, d: tuple[float, float], entry_speed: float) -
 def test_pair_constants_match_contract() -> None:
     assert PAIR_WEDGE_LENGTH == 448.0
     assert PAIR_OVERLAP == 0.375
-    assert PAIR_BASE_GAP == 0.0
+    assert PAIR_BASE_GAP == 48.0
     assert PAIR_CROSS_GAP == -PAIR_WEDGE_LENGTH * PAIR_OVERLAP == -168.0
-    assert PAIR_CROSS_DROP == 32.0
-    assert PAIR_RIDGE_GAP == 2 * BASE_WIDTH + PAIR_BASE_GAP == 256.0
-    assert PAIR_LATERAL_SHIFT == 192.0
-    assert PAIR_LATERAL_SPEED_MAX == 400.0
+    assert PAIR_CROSS_DROP == 80.0
+    assert PAIR_RIDGE_GAP == 2 * BASE_WIDTH + PAIR_BASE_GAP == 304.0
+    assert PAIR_LATERAL_SHIFT == 264.0
+    assert PAIR_LATERAL_SPEED_MAX == 480.0
     assert PAIR_EXIT_CLEARANCE == 96.0
     assert PAIR_EXIT_BOOST == pytest.approx(1.39)
     assert PAIR_MIN_MAP_COUNT == 24
@@ -103,8 +103,8 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     first, second = pair.ramps
     assert (first, second) == (pair.first, pair.second)
     # Trough: A's ridge is left of the travel axis, B's right; both bases look
-    # towards the axis and their low edges meet exactly on it.  The vertical
-    # walls are on the outside.
+    # towards the axis and their low edges sit PAIR_BASE_GAP apart across it
+    # (symmetrically about the axis).  The vertical walls are on the outside.
     assert first.side == -1
     assert second.side == 1
     assert first.heading == second.heading == 0.0
@@ -159,12 +159,12 @@ def test_wedge_pair_geometry_and_offsets() -> None:
     laterals = [_local(v, EXIT_XY, d)[1] for v in second.vertices()]
     assert min(laterals) == pytest.approx(half_gap - width, abs=1e-9)
     assert max(laterals) == pytest.approx(half_gap, abs=1e-9)
-    # Base gap zero: both base edges meet on the travel axis.
+    # Base gap: the two base edges sit PAIR_BASE_GAP apart, symmetric about the axis.
     a_base_lateral = max(_local(v, EXIT_XY, d)[1] for v in first.vertices())
     b_base_lateral = min(laterals)
     assert b_base_lateral - a_base_lateral == pytest.approx(PAIR_BASE_GAP, abs=1e-9)
-    assert a_base_lateral == pytest.approx(0.0, abs=1e-9)
-    assert b_base_lateral == pytest.approx(0.0, abs=1e-9)
+    assert a_base_lateral == pytest.approx(-PAIR_BASE_GAP / 2.0, abs=1e-9)
+    assert b_base_lateral == pytest.approx(PAIR_BASE_GAP / 2.0, abs=1e-9)
 
     # Longitudinal overlap: A's far end is L * PAIR_OVERLAP past B's near end.
     assert la_end[0] - lb_start[0] == pytest.approx(
@@ -211,7 +211,7 @@ def test_crossover_lands_inside_second_face(
 
     # The point lies on the face plane of B, p = ridge_gap - shift down from the ridge.
     ridge_top_z = second.center[2] + second.height / 2
-    expected_p = PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT
+    expected_p = 2 * second.base_width + PAIR_BASE_GAP - PAIR_LATERAL_SHIFT
     assert lateral == pytest.approx(expected_p, abs=1e-6)
     assert point[2] == pytest.approx(
         ridge_top_z - lateral * tan(radians(slope_deg)), abs=1e-6
@@ -224,8 +224,9 @@ def test_crossover_lands_inside_second_face(
     assert along >= RAMP_LANDING_MARGIN
     assert second.length - along >= RAMP_LANDING_MARGIN
 
-    # Lateral speed within the expected band and under the validator cap.
-    assert 300.0 < cross.lateral_speed < 400.0
+    # Upper half of B's face, lateral speed within the expected band and under the cap.
+    assert lateral < second.base_width / 2.0
+    assert 440.0 < cross.lateral_speed < 480.0
     assert cross.lateral_speed < PAIR_LATERAL_SPEED_MAX
     assert cross.lateral_speed == pytest.approx(
         abs(PAIR_LATERAL_SHIFT) / cross.time, abs=1e-9
@@ -262,7 +263,10 @@ def test_late_crossover_lands_inside_second_face(
     along = delta[0] * d[0] + delta[1] * d[1]
     lateral = delta[0] * base_dir[0] + delta[1] * base_dir[1]
     ridge_top_z = second.center[2] + second.height / 2
-    assert lateral == pytest.approx(PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT, abs=1e-6)
+    assert lateral == pytest.approx(
+        2 * second.base_width + PAIR_BASE_GAP - PAIR_LATERAL_SHIFT, abs=1e-6
+    )
+    assert lateral < second.base_width / 2.0
     assert point[2] == pytest.approx(
         ridge_top_z - lateral * tan(radians(slope_deg)), abs=1e-6
     )

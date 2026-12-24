@@ -469,7 +469,7 @@ def test_bounds_and_trajectory_map_smoke() -> None:
         # Each mirrored surf ramp pair is emitted as two separate world meshes.
         + 2 * len(traj.ramp_pairs)
         # Each chute is emitted as three separate world meshes.
-        + 2 * len(traj.chutes)
+        + 3 * len(traj.chutes)
         + len(architecture_boxes(traj))
         + len(zone_boxes(traj))
         + len(room_supports(traj))

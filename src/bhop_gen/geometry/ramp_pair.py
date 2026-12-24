@@ -1,22 +1,23 @@
 """Mirrored surf ramp pairs: two opposed wedges with an airborne crossover.
 
-The rider enters wedge A (``side=-1``, ridge ``PAIR_RIDGE_GAP / 2`` to the LEFT
-of the travel axis), crosses over onto the face of the mirrored wedge B
-(``side=+1``, ridge top ``PAIR_CROSS_DROP`` lower and ``PAIR_RIDGE_GAP / 2`` to
-the RIGHT of the axis), rides B, and exits at B's ridge end.  Both wedges form a
-trough: the vertical walls are on the outside, the surf faces look towards the
-travel axis and their low base edges sit ``PAIR_BASE_GAP`` apart (zero: they
-touch on the axis).  Each wedge is the single-ramp wedge turned 180 degrees
-about its own ridge line, so the ridge lines (entry, crossover, exit) are those
-of the single ramp.
+The rider enters wedge A (``side=-1``, ridge ``(2 * base_width + PAIR_BASE_GAP)
+/ 2`` to the LEFT of the travel axis), crosses over onto the face of the
+mirrored wedge B (``side=+1``, ridge top ``PAIR_CROSS_DROP`` lower and the same
+half gap to the RIGHT of the axis), rides B, and exits at B's ridge end.  Both
+wedges form a trough: the vertical walls are on the outside, the surf faces
+look towards the travel axis and their low base edges sit ``PAIR_BASE_GAP``
+apart (a positive gap: they no longer touch on the axis).  Each wedge is the
+single-ramp wedge turned 180 degrees about its own ridge line, so the ridge
+lines (entry, crossover, exit) are those of the single ramp.
 The wedges are ``PAIR_WEDGE_LENGTH`` long and overlap longitudinally by
 ``PAIR_OVERLAP``: B starts at ``L * (1 - PAIR_OVERLAP)`` along A, so A's middle
 aligns with B's near end and A's far end sits at B's middle.
-``PAIR_RIDGE_GAP`` is ``2 * ramp_base_width + PAIR_BASE_GAP``: the two base
-edges touch on the axis and the faces never cross (a shorter gap overlaps and
-forms an X).  Lateral motion during the crossover is modelled as constant
-velocity (a placeholder, like ``BOOST``, tuned in game):
-``v_lat = PAIR_LATERAL_SHIFT / t``.
+The ridge gap is derived from the actual wedge width: ``2 * base_width +
+PAIR_BASE_GAP`` (the base edges sit ``PAIR_BASE_GAP`` apart on the axis and the
+faces never cross; a negative gap overlaps and forms an X); ``PAIR_RIDGE_GAP``
+is that value for the default width (256 + 48 = 304).  Lateral motion during
+the crossover is modelled as constant velocity (a placeholder, like ``BOOST``,
+tuned in game): ``v_lat = PAIR_LATERAL_SHIFT / t``.
 """
 
 from __future__ import annotations
@@ -29,12 +30,12 @@ from .ramps import BOOST, SurfRamp, flight_time
 
 PAIR_WEDGE_LENGTH: float = 448.0   # along-travel length of each wedge
 PAIR_OVERLAP: float = 0.375        # longitudinal overlap share of A and B
-PAIR_BASE_GAP: float = 0.0         # lateral gap between the two base edges on the axis
+PAIR_BASE_GAP: float = 48.0        # lateral gap between the two base edges on the axis
 PAIR_CROSS_GAP: float = -PAIR_WEDGE_LENGTH * PAIR_OVERLAP  # B near end vs A far end (derived)
-PAIR_CROSS_DROP: float = 32.0      # B ridge top below A ridge top
-PAIR_RIDGE_GAP: float = 256.0      # ridge-to-ridge lateral gap (2 x ramp_base_width + PAIR_BASE_GAP)
-PAIR_LATERAL_SHIFT: float = 192.0  # rightward rider displacement during the crossover
-PAIR_LATERAL_SPEED_MAX: float = 400.0  # validator cap on the crossover lateral speed (actual ~370)
+PAIR_CROSS_DROP: float = 80.0      # B ridge top below A ridge top
+PAIR_RIDGE_GAP: float = 2.0 * 128.0 + PAIR_BASE_GAP  # ridge gap at the default width (2 x base_width + PAIR_BASE_GAP)
+PAIR_LATERAL_SHIFT: float = 264.0  # rightward rider displacement during the crossover
+PAIR_LATERAL_SPEED_MAX: float = 480.0  # validator cap on the crossover lateral speed (actual ~467)
 PAIR_EXIT_CLEARANCE: float = 96.0    # free run between B's far end and the landing slab near edge
 PAIR_EXIT_BOOST: float = 1.39        # exit speed-up of a pair: the rider rides two wedges
 PAIR_MIN_MAP_COUNT: int = 24         # maps with at least this many platforms owe one pair
@@ -141,11 +142,12 @@ class RampPair:
         middle of A (the start of the overlap window) and ``"late"`` is A's far
         end.  The rider launches with horizontal forward speed
         ``entry_speed * BOOST`` and constant lateral speed
-        ``PAIR_LATERAL_SHIFT / t`` and lands ``p = PAIR_RIDGE_GAP -
+        ``PAIR_LATERAL_SHIFT / t`` and lands ``p = ridge_gap -
         PAIR_LATERAL_SHIFT`` down B's face from B's ridge line (towards B's
-        base, i.e. towards the travel axis); with the default constants that is
-        half way down the face (``p = 64``).  Lateral motion is a
-        constant-velocity placeholder.
+        base, i.e. towards the travel axis), where ``ridge_gap = 2 *
+        self.second.base_width + PAIR_BASE_GAP``; with the default width and
+        constants that is ``304 - 264 = 40`` (the upper part of the face, 88 u
+        above the base edge).  Lateral motion is a constant-velocity placeholder.
         """
         if launch == "mid":
             origin = _ridge_top_mid(self.first)
@@ -155,7 +157,8 @@ class RampPair:
             raise ValueError(f"launch must be 'mid' or 'late', got {launch!r}")
         d = self.first.ridge_dir
         r = _right_of(d)
-        p = PAIR_RIDGE_GAP - PAIR_LATERAL_SHIFT
+        ridge_gap = 2.0 * self.second.base_width + PAIR_BASE_GAP
+        p = ridge_gap - PAIR_LATERAL_SHIFT
         ridge_top_z = self.second.center[2] + self.second.height / 2.0
         target_z = ridge_top_z - p * tan(radians(self.second.slope_deg))
         forward_speed = entry_speed * BOOST
@@ -194,11 +197,13 @@ def build_ramp_pair(
 ) -> RampPair:
     """Place wedge A after ``exit_xy`` and the mirrored wedge B across the gap.
 
-    A's ridge sits ``PAIR_RIDGE_GAP / 2`` to the left of the travel axis, B's
-    ``PAIR_RIDGE_GAP / 2`` to the right; each wedge extends its base towards the
-    axis, so the box centre sits ``base_width / 2`` *past* the ridge line, in
-    the direction of ``base_dir``, and the two base edges sit ``PAIR_BASE_GAP``
-    apart on the axis.  B starts ``L * (1 - PAIR_OVERLAP)`` along A.
+    A's ridge sits ``half_gap`` to the left of the travel axis, B's
+    ``half_gap`` to the right, where ``ridge_gap = 2 * base_width +
+    PAIR_BASE_GAP`` and ``half_gap = ridge_gap / 2``; each wedge extends its
+    base towards the axis, so the box centre sits ``base_width / 2`` *past* the
+    ridge line, in the direction of ``base_dir``, and the two base edges sit
+    ``PAIR_BASE_GAP`` apart on the axis.  B starts ``L * (1 - PAIR_OVERLAP)``
+    along A.
     """
     d = _unit_travel(d)
     wedge_length = PAIR_WEDGE_LENGTH
@@ -208,7 +213,8 @@ def build_ramp_pair(
     width = base_width
     height = width * tan(radians(slope_deg))
     right = _right_of(d)
-    half_gap = PAIR_RIDGE_GAP / 2.0
+    ridge_gap = 2.0 * width + PAIR_BASE_GAP
+    half_gap = ridge_gap / 2.0
 
     def wedge_center(along: float, ridge_offset: float, top: float, side: int) -> Vec3:
         bx, by = (-side * d[1], side * d[0])  # base_dir of a wedge with this side

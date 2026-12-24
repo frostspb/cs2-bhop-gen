@@ -18,6 +18,7 @@ from bhop_gen.geometry.trajectory import (
     GAP_REFERENCE_DROP,
     GAP_SLOPE_MARGIN,
     PRESETS,
+    PUSH_RECEIVER_SIZE,
     RAMP_EDGE_CLEARANCE,
     Difficulty,
     TrajectoryParams,
@@ -242,8 +243,21 @@ def test_landing_platform_is_widened() -> None:
         assert landing.size[0] == pytest.approx(params.platform_size[0] * params.landing_scale)
         assert landing.size[1] == pytest.approx(params.platform_size[1] * params.landing_scale)
         assert landing.size[2] == pytest.approx(params.platform_size[2])
-        # Neighbouring ordinary platforms keep the base footprint.
-        assert traj.platforms[index].size == params.platform_size
+        # Neighbouring ordinary platforms keep the base footprint; a push receiver
+        # keeps the fixed PUSH_RECEIVER_SIZE XY footprint (its base Z thickness).
+        neighbor = traj.platforms[index]
+        if neighbor.index in {
+            traj.segments[ascent.receiving_segment].end
+            for ascent in traj.ascents
+            if ascent.kind == "push"
+        }:
+            assert neighbor.size == (
+                PUSH_RECEIVER_SIZE,
+                PUSH_RECEIVER_SIZE,
+                params.platform_size[2],
+            )
+        else:
+            assert neighbor.size == params.platform_size
 
 
 def test_new_param_validation() -> None:
@@ -446,7 +460,7 @@ def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: i
         + len(room_supports(trajectory))
         + len(push_pad_boxes(trajectory))
         # Each chute is emitted as three separate world meshes.
-        + 2 * len(trajectory.chutes)
+        + 3 * len(trajectory.chutes)
     )
 
 

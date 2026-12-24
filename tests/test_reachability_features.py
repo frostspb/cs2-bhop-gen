@@ -38,10 +38,10 @@ SEED_SEARCH = 40
 
 #: Lowers A's ridge top: the crossover fall shrinks, so the fixed lateral
 #: displacement PAIR_LATERAL_SHIFT is covered in less time and v_lat rises.
-LATERAL_DROP = 104.0
+LATERAL_DROP = 48.0
 #: Shifts B along its base, i.e. towards the crossover point, eating the margin
-#: the point keeps from B's ridge line.
-FACE_OFFSET = 48.0
+#: the point keeps from B's ridge line (40 u margin - 24 u shift = 16 < 24).
+FACE_OFFSET = 24.0
 LANDING_SIZE = (128.0, 128.0, 64.0)
 LANDING_TARGET_MARGIN = 10.0  # XY margin the narrowed slab leaves the landing point
 

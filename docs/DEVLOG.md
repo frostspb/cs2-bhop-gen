@@ -369,3 +369,78 @@ into balconies.
   crossing the column (surfaced by the first-gap change); not independently re-checked.
 - Snapshot re-pinned (75/75), ruff clean, 431 passed. No map compile and no playtest in this
   session; `bhop_pair_v2` is to be rebuilt by hand.
+
+## 2026-12-24 — Pair base gap, multi-tier verticality, hard top-tier chute
+
+### Ramp pair base gap (`geometry/ramp_pair.py`)
+- `PAIR_BASE_GAP` 0 -> 48: the two wedge bases no longer touch, so the strafe launch from A
+  grazes B tangentially lower on its slope instead of clipping the near base edge.
+  `PAIR_RIDGE_GAP` is now derived as `2 * base_width + PAIR_BASE_GAP` (= 304 at width 128) in
+  both `build_ramp_pair` and `RampPair.crossover`, so a non-default width stays consistent.
+- `PAIR_LATERAL_SHIFT` 192 -> 224: with the wider ridge gap the crossover point stays at
+  `p = 80 u` down B's face (lateral margin 48 u >= `RAMP_LANDING_MARGIN` 24), lateral speed
+  397 / 386 u/s (medium / hard) under the 400 cap. Shift 208 gave `p = 96` but the hard late
+  launch landed 6.2 u from B's far edge (below the margin); 224 restores 25 u.
+- `layouts/architecture._pair_corridor_blocked` now checks both the mid and the late crossover
+  corridor, matching `reachability/check_pairs`.
+
+### Tier verticality (`trajectory/presets.py`, `wave_candidates._push_receiver_options`)
+- Per-preset `ascent_height`: medium 512 -> 672, hard 512 -> 832 (`wave_len_hi * drop_hi + 192`);
+  easy keeps the 512 default. `solve_push` cannot lift a player above ~560 u over a 512 u
+  receiver, so the push receiver footprint is now fixed at `PUSH_RECEIVER_SIZE` (256) on both
+  axes (base Z thickness kept): 672 fits at gap 160, 832 at gap 192, both <= `PUSH_EXIT_GAP_MAX`.
+  No spec constant (`PUSH_*`, `RAMP_LANDING_MARGIN`) was relaxed.
+- The upper tiers now rise instead of flattening (hard count 24 was ~344 u flat).
+
+### Hard top-tier chute guarantee (`trajectory/plan_kinds.py`, `trajectory/waves.py`)
+- `_plan_chutes` now appends every eligible top-tier descent position after the random draw
+  (the RNG stream is untouched), so the top tier always has placement candidates.
+- `waves._generate_waves` treats an attempt without a committed chute on the top tier as a
+  restart when `count >= 24`; on exhaustion it falls back to the best committed-chute course and
+  never raises. 200-seed sweep (counts 24/36/48, all presets): 200/200 maps with a top-tier
+  chute, 0 zero-chute, 0 fallback, 0 `TrajectoryError`, mean restarts 0.12-0.86.
+- `tests/test_time.py` `traj_default` golden hash re-pinned for the new output.
+
+### Process notes
+- ruff clean, 431 passed; snapshot re-pinned (75/75). No map compile and no playtest.
+- Blocker handled: raising `ascent_height` above ~560 with a 512 receiver made `solve_push`
+  return None -> `push_corridor_blocked` on every medium/hard map; fixed by the 256 receiver.
+
+## 2026-12-24 — Playtest fixes: U-shaped chute, lowered ramp pair, push-arc reservation
+
+### Chute (`geometry/chute.py`, `geometry/brush_mesh.py`, `trajectory/chute_hop.py`, `reachability/check_chutes.py`)
+- The V-trough of two opposed pitched wedges braked the rider in CS2 (opposing normals,
+  hitbox pinch) and its exit ran into the landing slab face. Replaced by a U-trough of three
+  ordinary brushes: floor `CHUTE_FLOOR_WIDTH` 112 u, two side walls `CHUTE_WALL_HEIGHT` 56 u
+  (16 u thick, outer width 144), pitch `CHUTE_PITCH_DEG` 23.9622 deg (= atan(256/576),
+  `CHUTE_LENGTH` 576 / `CHUTE_DROP` 256 unchanged).
+- Exit model uses the full drop: `v_out = sqrt((s cos p)^2 + 2 g CHUTE_DROP)`; horizontal
+  604..648 u/s for 245..315, so `CHUTE_EXIT_SPEED_MAX` 600 -> 660.
+- Landing platform `CHUTE_EXIT_DROP` 96 u below the exit edge, `CHUTE_EXIT_CLEARANCE` 96 ->
+  112: the rider clears the slab face by 26..55 u and lands 42..55 u past its near edge. The
+  requested 48..64 u drop did not fit the model (48 u drop reaches the slab height after
+  87..96 u, i.e. inside a 96..128 u gap).
+- `geometry/brush_mesh.py` builds the inclined brushes by mapping the template platform brush
+  through an affine matrix (no hand-written KV3); vector helpers moved from `wedge_mesh.py`
+  to `mesh.py`. A chute now emits 3 world meshes.
+
+### Ramp pair (`geometry/ramp_pair.py`)
+- `PAIR_CROSS_DROP` 32 -> 80: wedge B's ridge top sits 80 u below A's, the rider lands on the
+  upper 69% of B's face (40 u short of the ridge, 88 u above the base), 28..44 u from B's far
+  edge, never crossing the ridge. `PAIR_EXIT_BOOST` 1.39 confirmed by the model.
+- `PAIR_LATERAL_SHIFT` 224 -> 264 and `PAIR_LATERAL_SPEED_MAX` 400 -> 480 (actual 448..467):
+  at shift 224 the hard late launch missed B's far edge by 17 u; the margin of 24 u needs a
+  shift >= 261, which needs a lateral speed >= 448.
+- Model limit: the incidence angle to B's face is 55..67 deg, not tangential; the lateral
+  model is still a constant-velocity placeholder. To be judged in game.
+
+### Push-arc reservation (`trajectory/course.py`, `trajectory/waves.py`, `trajectory/wave_candidates.py`)
+- The deeper chute landing surfaced `push_corridor_blocked` on easy/push seed 15 (a later
+  platform overlapped the push arc by 1 u). Committed `PushSolution`s are now stored on
+  `_Course.push_arcs` and `_choose_candidate` rejects any candidate (or its ramp) whose AABB
+  hits the player AABB sampled along a committed arc. No spec constant was relaxed.
+
+### Process notes
+- ruff clean, 432 passed; snapshot re-pinned (75/75); validator sweep easy/medium/hard x
+  seeds 0-9 at count 24: 30/30 maps, 30 pairs, 0 violations. No map compile in the agent
+  session and no playtest; the map is to be rebuilt by hand.

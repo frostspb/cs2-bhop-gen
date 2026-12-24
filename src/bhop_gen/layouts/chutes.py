@@ -1,4 +1,4 @@
-"""Emit the two V-chute wedges (left then right) into the map document."""
+"""Emit each U chute's three inclined brushes (floor, left wall, right wall)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,11 @@ from bhop_gen.themes import ThemePreset
 
 
 def emit_chutes(document: MapDocument, trajectory: Trajectory, preset: ThemePreset) -> None:
-    """Add every committed chute's two wedges (``side=-1`` and ``side=+1``)."""
+    """Add every committed chute's three sheared box brushes in trough order."""
     for _, chute in trajectory.chutes:
-        for wedge in chute.ramps:
-            document.ramp(wedge, preset.ramp)
+        for brush in chute.brushes:
+            document.sheared_box(
+                brush.center,
+                (brush.along, brush.lateral, brush.vertical),
+                preset.ramp,
+            )

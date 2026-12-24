@@ -287,7 +287,7 @@ def test_ground_material_is_reproducible_per_seed() -> None:
         len(traj.platforms)
         + len(traj.ramps)
         + 2 * len(traj.ramp_pairs)
-        + 2 * len(traj.chutes)
+        + 3 * len(traj.chutes)
     )
     slab_a = first.world_meshes()[slab_index]
     slab_b = second.world_meshes()[slab_index]
@@ -364,7 +364,7 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
         platform_count
         + ramp_count
         + 2 * len(traj.ramp_pairs)
-        + 2 * len(traj.chutes)
+        + 3 * len(traj.chutes)
         + len(architecture)
         + len(rooms)
         + len(supports)
@@ -390,7 +390,7 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
         assert _mesh_material(mesh) == theme.ramp
     offset += ramp_count
     # Pair wedges and chute meshes are emitted before the architecture.
-    offset += 2 * len(traj.ramp_pairs) + 2 * len(traj.chutes)
+    offset += 2 * len(traj.ramp_pairs) + 3 * len(traj.chutes)
     # The base slab is architecture[0] and takes the per-seed ground variant.
     assert _mesh_material(meshes[offset]) == theme.ground_material(0)
     for mesh in meshes[offset + 1 : offset + len(architecture)]:
