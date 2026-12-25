@@ -483,3 +483,44 @@ into balconies.
 - Tooling: a `local-helper` run reported exit 0 for the snapshot write and the full suite while
   changing nothing; the snapshot was stale (`snapshot_hashes.py` exit 1). Re-verified in the main
   session. Always confirm snapshot/pytest in the main session before a commit.
+
+## 2026-12-25 - Decor layer: trusses, glow beacons, skyline silhouettes
+
+Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_glow`).
+
+### Grounding
+- CS2 has no point lights: `light_dynamic` and `info_lighting` are `@exclude`d in `csgo.fgd`;
+  `env_particle_glow` is a sprite halo only. Lamps are brushes with self-lit materials that the
+  resource compiler bakes into the lightmap.
+- Materials were verified from the raw `.vmat_c` bytes in `pak01_dir.vpk` (shader token and
+  `F_SELF_ILLUM` / `F_UNLIT` flags; dumps in the local temp dir). Emission strength and the
+  baked radiosity are NOT verified yet - first compile will tell.
+
+### Themes
+- `ThemePreset` gained required `glow`, `glow_accent`, `glow_beam` and `skyline` (2-3 materials).
+- Emissive set: `de_nuke/hr_nuke/officelight_emitter_001_{white,orange,blue,strip}.vmat` (unlit
+  flat colour), `officelight_emitter_001_bright` (self-illum, finish beam),
+  `dev/primary_white_emissive` (greybox lamp; core VPK). No `dusk` time preset (user decision).
+
+### Modules (`layouts/`)
+- `decor.py`: `DecorPiece(box, role)`, `truss_pieces`, `curb_pieces`, `decor_pieces`,
+  `obstacle_boxes`, `safe_decor_box`. Trusses under every other platform (odd indices; even ones
+  keep the `architecture` columns). USER RULE: a post is omitted when anything - platform, ramp,
+  wedge, chute, secret box, shaft or route corridor - lies in its projection down to the slab.
+- `beacons.py`: gates on checkpoints and the finish (posts 16 u off the side faces, beam underside
+  120 u above the top; finish beam = `glow_beam`), 24 x 48 u glow markers at the spawn back edge
+  and at chute / ramp-pair entry platforms.
+- Curbs: emissive strip around the platform's lower perimeter, top 16 u below the walking surface,
+  8 u protrusion - the top face is untouched.
+- `skyline.py`: `route_box`, `skyline_boxes`. 10-18 towers of 1-3 stacked boxes, 768-2048 u above
+  the slab top, at least 512 u outside the route box in X/Y (disjoint by construction), seeded
+  with `Random(f"skyline:{seed}")`.
+- `ornaments.py`: `emit_decor`, `emit_skyline` (role -> theme slot), called from `trajectory_map`
+  after the room supports. Linear maps are untouched.
+- Typical count 24 map: 71-76 decor pieces + 10-18 towers (~70 extra brushes).
+
+### Acceptance
+- `ruff` clean; 490 passed (main session, 440 s).
+- Snapshot re-pinned: 30/30 `.vmap` changed, `params/*` byte-identical; `traj_default` golden in
+  `test_time.py` re-pinned. `git diff --stat`: no changes under `geometry/` or `kv3/`.
+- Not done: map compile, emissive bake check, playtest.

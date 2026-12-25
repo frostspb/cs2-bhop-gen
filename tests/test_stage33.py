@@ -36,12 +36,14 @@ from bhop_gen.layouts import (
     architecture_boxes,
     base_slab,
     column_at,
+    decor_pieces,
     finish_zone,
     linear_map,
     room_outer_aabb,
     room_supports,
     safety_trigger,
     secret_zones,
+    skyline_boxes,
     support_columns,
     teleport_volumes,
     trajectory_map,
@@ -452,12 +454,16 @@ def test_trajectory_map_emits_the_architecture() -> None:
     supports = room_supports(traj)
     assert len(architecture) == 3  # base slab + start + finish columns
     assert len(supports) == 4 * len(_rooms(traj)) >= 4
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     assert len(document.world_meshes()) == (
         len(traj.platforms)
         + len(traj.ramps)
         + len(architecture)
         + len(zone_boxes(traj))
         + len(supports)
+        + len(decor_pieces(traj, base_top))
+        + len(skyline_boxes(traj, base, 0))
     )
 
 

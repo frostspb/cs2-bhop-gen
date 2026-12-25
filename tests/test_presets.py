@@ -31,9 +31,11 @@ from bhop_gen.geometry.trajectory import (
 )
 from bhop_gen.layouts import (
     architecture_boxes,
+    decor_pieces,
     linear_map,
     push_pad_boxes,
     room_supports,
+    skyline_boxes,
     zone_boxes,
 )
 
@@ -451,13 +453,18 @@ def test_resolve_ramp_every_follows_the_preset() -> None:
 
 
 def _architecture_count(preset: Difficulty, count: int, seed: int, ramp_every: int) -> int:
-    """Base slab, columns, rooms, supports and chutes for a preset trajectory."""
+    """Base slab, columns, rooms, supports, decor, skyline and chutes for a preset trajectory."""
     params = TrajectoryParams.for_preset(preset, count=count, seed=seed, ramp_every=ramp_every)
     trajectory = generate(params)
+    architecture = architecture_boxes(trajectory)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     return (
-        len(architecture_boxes(trajectory))
+        len(architecture)
         + len(zone_boxes(trajectory))
         + len(room_supports(trajectory))
+        + len(decor_pieces(trajectory, base_top))
+        + len(skyline_boxes(trajectory, base, seed))
         + len(push_pad_boxes(trajectory))
         # Each chute is emitted as three separate world meshes.
         + 3 * len(trajectory.chutes)

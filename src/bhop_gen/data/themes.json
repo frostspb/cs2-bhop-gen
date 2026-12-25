@@ -15,6 +15,13 @@
         "materials/asphalt/hr_c/hr_asphalt_001.vmat",
         "materials/dev/cobblestone_001.vmat"
       ],
+      "glow": "materials/dev/primary_white_emissive.vmat",
+      "glow_accent": "materials/de_nuke/hr_nuke/officelight_emitter_001_orange.vmat",
+      "glow_beam": "materials/de_nuke/hr_nuke/officelight_emitter_001_bright.vmat",
+      "skyline": [
+        "materials/dev/csgo_grey.vmat",
+        "materials/tools/toolsgrey.vmat"
+      ],
       "sky": {
         "skyname": "materials/skybox/sky_cs15_daylight01_hdr.vmat"
       },
@@ -36,6 +43,14 @@
       "ground": [
         "materials/ground/hr_g/hr_gravel_001.vmat",
         "materials/stone/hr_stone/hr_pebbledash_001.vmat"
+      ],
+      "glow": "materials/de_nuke/hr_nuke/officelight_emitter_001_white.vmat",
+      "glow_accent": "materials/de_nuke/hr_nuke/officelight_emitter_001_strip.vmat",
+      "glow_beam": "materials/de_nuke/hr_nuke/officelight_emitter_001_bright.vmat",
+      "skyline": [
+        "materials/de_overpass/misc/gray_50.vmat",
+        "materials/plaster/plasterceiling_int_01.vmat",
+        "materials/cs_italy/black.vmat"
       ],
       "sky": {
         "skyname": "materials/skybox/sky_csgo_cloudy01.vmat"
@@ -59,6 +74,14 @@
         "materials/nature/hr_c/hr_grass_dirt_blend_001.vmat",
         "materials/shared_base/grass/grass_001.vmat"
       ],
+      "glow": "materials/de_nuke/hr_nuke/officelight_emitter_001_white.vmat",
+      "glow_accent": "materials/de_nuke/hr_nuke/officelight_emitter_001_blue.vmat",
+      "glow_beam": "materials/de_nuke/hr_nuke/officelight_emitter_001_bright.vmat",
+      "skyline": [
+        "materials/concrete/hr_c/hr_concrete_wall_painted_001_green.vmat",
+        "materials/concrete/hr_c/hr_concrete_floor_001.vmat",
+        "materials/concrete/hr_c/hr_concrete_polished_001.vmat"
+      ],
       "sky": {
         "skyname": "materials/skybox/sky_de_overpass_01.vmat"
       },
@@ -81,6 +104,14 @@
         "materials/asphalt/hr_c/hr_asphalt_001.vmat",
         "materials/asphalt/hr_c/hr_asphalt_gravel_blend_001_cheap.vmat",
         "materials/shared_base/grass/grass_001.vmat"
+      ],
+      "glow": "materials/de_nuke/hr_nuke/officelight_emitter_001_white.vmat",
+      "glow_accent": "materials/de_nuke/hr_nuke/officelight_emitter_001_orange.vmat",
+      "glow_beam": "materials/de_nuke/hr_nuke/officelight_emitter_001_bright.vmat",
+      "skyline": [
+        "materials/concrete/hr_c/hr_concrete_wall_001.vmat",
+        "materials/metal/hr_metal/hr_metal_corrugated_001.vmat",
+        "materials/concrete/hr_c/hr_concrete_polished_001.vmat"
       ],
       "sky": {
         "skyname": "materials/skybox/sky_de_nuke.vmat"

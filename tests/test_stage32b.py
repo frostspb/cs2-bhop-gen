@@ -36,10 +36,12 @@ from bhop_gen.layouts import (
     SPAWN_HEIGHT,
     TELEPORT_MARGIN,
     architecture_boxes,
+    decor_pieces,
     push_pad_boxes,
     push_trigger_spec,
     room_supports,
     safety_trigger,
+    skyline_boxes,
     spawn_points,
     teleport_volumes,
     trajectory_map,
@@ -456,6 +458,9 @@ def test_spawns_count_spacing_facing_and_on_platform(tmp_path: Path) -> None:
 def _assert_map_invariants(traj, document: MapDocument) -> None:
     """Check every Stage 3.2b invariant on a built document."""
     platforms = traj.platforms
+    architecture = architecture_boxes(traj)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     expected_meshes = (
         len(platforms)
         + len(traj.ramps)
@@ -463,9 +468,11 @@ def _assert_map_invariants(traj, document: MapDocument) -> None:
         + 2 * len(traj.ramp_pairs)
         # Each chute is emitted as three separate world meshes.
         + 3 * len(traj.chutes)
-        + len(architecture_boxes(traj))
+        + len(architecture)
         + len(zone_boxes(traj))
         + len(room_supports(traj))
+        + len(decor_pieces(traj, base_top))
+        + len(skyline_boxes(traj, base, 0))
         + len(push_pad_boxes(traj))
     )
     assert len(document.world_meshes()) == expected_meshes

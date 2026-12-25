@@ -50,8 +50,10 @@ from bhop_gen.geometry.trajectory import waves as _waves
 from bhop_gen.geometry.trajectory.plan_kinds import CHUTE_PROB, _plan_chutes
 from bhop_gen.layouts import (
     architecture_boxes,
+    decor_pieces,
     push_pad_boxes,
     room_supports,
+    skyline_boxes,
     trajectory_map,
     zone_boxes,
 )
@@ -474,15 +476,20 @@ def test_trajectory_map_emits_three_meshes_per_chute() -> None:
     assert traj.chutes
 
     document = trajectory_map(traj)
+    architecture = architecture_boxes(traj)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     # Every chute contributes three separate world meshes (floor and two walls).
     expected = (
         len(traj.platforms)
         + len(traj.ramps)
         + 2 * len(traj.ramp_pairs)
         + 3 * len(traj.chutes)
-        + len(architecture_boxes(traj))
+        + len(architecture)
         + len(zone_boxes(traj))
         + len(room_supports(traj))
+        + len(decor_pieces(traj, base_top))
+        + len(skyline_boxes(traj, base, 0))
         + len(push_pad_boxes(traj))
     )
     assert len(document.world_meshes()) == expected

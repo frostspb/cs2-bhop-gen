@@ -1,8 +1,9 @@
 """Whole-map material/lighting themes (Stage 3.5).
 
 The packaged ``data/themes.json`` lists every theme with its material slots,
-sky material and day-light values.  ``resolve_theme`` maps the CLI argument
-(``random`` picks one theme deterministically from the map seed).
+glowing decor slots (``glow``, ``glow_accent``, ``glow_beam``), skyline tower
+materials, sky material and day-light values.  ``resolve_theme`` maps the CLI
+argument (``random`` picks one theme deterministically from the map seed).
 """
 
 from __future__ import annotations
@@ -39,9 +40,12 @@ class LightPreset:
     skyintensity: str
 
 
+GLOW_SLOT_NAMES = ("glow", "glow_accent", "glow_beam")
+
+
 @dataclass(frozen=True)
 class ThemePreset:
-    """One complete map theme: material slots, sky and day light."""
+    """One complete map theme: material slots, decor, sky and day light."""
 
     name: str
     label: str
@@ -56,6 +60,12 @@ class ThemePreset:
     light: LightPreset
     #: Base-slab variants (2-3); :func:`ground_material` picks one per map seed.
     ground: tuple[str, ...]
+    #: Self-lit lamp materials; pairwise distinct, may repeat scalar slots.
+    glow: str
+    glow_accent: str
+    glow_beam: str
+    #: Background silhouette tower materials; non-empty and internally distinct.
+    skyline: tuple[str, ...]
 
     @property
     def slots(self) -> dict[str, str]:
@@ -104,6 +114,10 @@ def _parse_theme(name: Any, raw: Any) -> ThemePreset:
     ground = _validate_ground(raw.get("ground"), slots, where)
     if slots["base"] == slots["ramp"] or slots["base"] == slots["finish"] or slots["ramp"] == slots["finish"]:
         raise ValueError(f"{where} must use distinct base, ramp and finish materials")
+    glow = _validate_glow(raw, where)
+    if "skyline" not in raw:
+        raise ValueError(f"{where} is missing slot 'skyline'")
+    skyline = _validate_skyline(raw["skyline"], where)
 
     sky = raw.get("sky")
     if not isinstance(sky, Mapping) or "skyname" not in sky:
@@ -123,8 +137,44 @@ def _parse_theme(name: Any, raw: Any) -> ThemePreset:
         skyname=skyname,
         light=LightPreset(color=color, brightness=brightness, skyintensity=skyintensity),
         ground=ground,
+        skyline=skyline,
+        **glow,
         **slots,
     )
+
+
+def _validate_glow(raw: Mapping[str, Any], where: str) -> dict[str, str]:
+    """``glow``/``glow_accent``/``glow_beam`` are distinct lamp materials."""
+    glow: dict[str, str] = {}
+    for key in GLOW_SLOT_NAMES:
+        if key not in raw:
+            raise ValueError(f"{where} is missing slot {key!r}")
+        glow[key] = _validate_material(raw[key], f"{where} slot {key!r}")
+    seen: dict[str, str] = {}
+    for key, path in glow.items():
+        if path in seen:
+            raise ValueError(
+                f"{where} reuses material {path!r} in slots {seen[path]!r} and {key!r}"
+            )
+        seen[path] = key
+    return glow
+
+
+def _validate_skyline(value: Any, where: str) -> tuple[str, ...]:
+    """``skyline`` is a non-empty list of distinct tower materials."""
+    if not isinstance(value, list) or not value:
+        raise ValueError(
+            f"{where} slot 'skyline' must be a non-empty list of materials, got {value!r}"
+        )
+    seen: set[str] = set()
+    skyline: list[str] = []
+    for index, item in enumerate(value):
+        path = _validate_material(item, f"{where} slot 'skyline'[{index}]")
+        if path in seen:
+            raise ValueError(f"{where} reuses material {path!r} in slot 'skyline'[{index}]")
+        seen.add(path)
+        skyline.append(path)
+    return tuple(skyline)
 
 
 def _validate_ground(value: Any, slots: dict[str, str], where: str) -> tuple[str, ...]:

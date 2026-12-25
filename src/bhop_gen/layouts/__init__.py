@@ -37,7 +37,18 @@ from .architecture import _column_blocks_route as _column_blocks_route
 from .architecture import _hop_corridor_blocked as _hop_corridor_blocked
 from .architecture import _push_ascent_exit_blocked as _push_ascent_exit_blocked
 from .architecture import _secret_corridor_blocked as _secret_corridor_blocked
+from .beacons import beacon_pieces
 from .chutes import emit_chutes
+from .decor import (
+    DECOR_GLOW,
+    DECOR_GLOW_ACCENT,
+    DECOR_GLOW_BEAM,
+    DECOR_STRUCTURE,
+    DecorPiece,
+    curb_pieces,
+    decor_pieces,
+    truss_pieces,
+)
 from .geom import _EPS as _EPS
 from .geom import (
     DESTINATION_EDGE_INSET,
@@ -61,6 +72,7 @@ from .linear import _apply_light as _apply_light
 from .linear import _coerce_theme as _coerce_theme
 from .linear import _coerce_time as _coerce_time
 from .linear import _platform_material as _platform_material
+from .ornaments import emit_decor, emit_skyline
 from .push import (
     PUSH_HEIGHT_MARGIN,
     PUSH_PAD_MARGIN,
@@ -100,6 +112,26 @@ from .rooms import _map_rooms as _map_rooms
 from .rooms import _room as _room
 from .rooms import _room_row_origin as _room_row_origin
 from .rooms import _room_row_step as _room_row_step
+from .skyline import (
+    SKYLINE_ATTEMPTS,
+    SKYLINE_COUNT_MAX,
+    SKYLINE_COUNT_MIN,
+    SKYLINE_FOOTPRINT_MAX,
+    SKYLINE_FOOTPRINT_MIN,
+    SKYLINE_HEIGHT_MAX,
+    SKYLINE_HEIGHT_MIN,
+    SKYLINE_MARGIN,
+    SKYLINE_PERIMETER_PER_TOWER,
+    SKYLINE_RING_WIDTH,
+    SKYLINE_SEED_NAMESPACE,
+    SKYLINE_SPACING,
+    SKYLINE_TAPER_MAX,
+    SKYLINE_TAPER_MIN,
+    SKYLINE_TIERS_MAX,
+    SKYLINE_VARIANT_COUNT,
+    route_box,
+    skyline_boxes,
+)
 from .teleports import (
     FINISH_TRIGGER_SIZE,
     TELEPORT_HIGH_Z,
@@ -184,6 +216,35 @@ __all__ = [
     "TeleportVolume",
     "TEMPLATE_DESTINATION_HEIGHT",
     "zone_boxes",
+    "beacon_pieces",
+    "curb_pieces",
+    "DECOR_GLOW",
+    "DECOR_GLOW_ACCENT",
+    "DECOR_GLOW_BEAM",
+    "DECOR_STRUCTURE",
+    "DecorPiece",
+    "decor_pieces",
+    "emit_decor",
+    "emit_skyline",
+    "route_box",
+    "SKYLINE_ATTEMPTS",
+    "SKYLINE_COUNT_MAX",
+    "SKYLINE_COUNT_MIN",
+    "SKYLINE_FOOTPRINT_MAX",
+    "SKYLINE_FOOTPRINT_MIN",
+    "SKYLINE_HEIGHT_MAX",
+    "SKYLINE_HEIGHT_MIN",
+    "SKYLINE_MARGIN",
+    "SKYLINE_PERIMETER_PER_TOWER",
+    "SKYLINE_RING_WIDTH",
+    "SKYLINE_SEED_NAMESPACE",
+    "SKYLINE_SPACING",
+    "SKYLINE_TAPER_MAX",
+    "SKYLINE_TAPER_MIN",
+    "SKYLINE_TIERS_MAX",
+    "SKYLINE_VARIANT_COUNT",
+    "skyline_boxes",
+    "truss_pieces",
 ]
 
 
@@ -363,6 +424,10 @@ def trajectory_map(
     _emit_pushes(document, trajectory)
     _emit_zones(document, trajectory, preset)
     _emit_room_supports(document, trajectory, preset, base_top)
+    emit_decor(document, trajectory, preset, base_top)
+    emit_skyline(
+        document, trajectory, architecture[0] if architecture else None, seed, preset
+    )
 
     for box in push_pad_boxes(trajectory):
         document.platform(box, preset.push)

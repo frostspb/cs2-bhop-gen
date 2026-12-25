@@ -16,9 +16,11 @@ from bhop_gen.layouts import (
     DESTINATION_HEIGHT,
     TELEPORT_MARGIN,
     architecture_boxes,
+    decor_pieces,
     linear_map,
     push_pad_boxes,
     room_supports,
+    skyline_boxes,
     trajectory_map,
     zone_boxes,
 )
@@ -279,8 +281,15 @@ def test_trajectory_map_platforms_only() -> None:
 
     meshes = document.world_meshes()
     architecture = architecture_boxes(trajectory)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     assert len(architecture) == 2  # base slab + the start-platform column
-    assert len(meshes) == len(trajectory.platforms) + len(architecture) == 8 + 2
+    assert len(meshes) == (
+        len(trajectory.platforms)
+        + len(architecture)
+        + len(decor_pieces(trajectory, base_top))
+        + len(skyline_boxes(trajectory, base, 0))
+    )
     for mesh, platform in zip(meshes, trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)
@@ -345,7 +354,16 @@ def test_trajectory_map_with_ramps() -> None:
 
     meshes = document.world_meshes()
     architecture = architecture_boxes(trajectory)
-    assert len(meshes) == 13 + 3 + len(architecture)
+    assert len(architecture) == 2
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
+    assert len(meshes) == (
+        13
+        + 3
+        + len(architecture)
+        + len(decor_pieces(trajectory, base_top))
+        + len(skyline_boxes(trajectory, base, 0))
+    )
     for mesh, platform in zip(meshes[:13], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)
@@ -392,13 +410,19 @@ def test_build_document_layout_selection() -> None:
     medium_traj = generate(medium)
     assert _mask_ids(default_document.dump()) == _mask_ids(trajectory_map(medium_traj, seed=1).dump())
     # 13 platforms, the ramps for segments 2, 6 and 9, plus the architecture.
-    assert len(default_document.world_meshes()) == 13 + 3 + len(architecture_boxes(medium_traj)) + len(zone_boxes(medium_traj)) + len(room_supports(medium_traj)) + len(push_pad_boxes(medium_traj))
+    medium_architecture = architecture_boxes(medium_traj)
+    medium_base = medium_architecture[0]
+    medium_base_top = medium_base.center[2] + medium_base.size[2] / 2.0
+    assert len(default_document.world_meshes()) == 13 + 3 + len(medium_architecture) + len(zone_boxes(medium_traj)) + len(room_supports(medium_traj)) + len(decor_pieces(medium_traj, medium_base_top)) + len(skyline_boxes(medium_traj, medium_base, 1)) + len(push_pad_boxes(medium_traj))
 
     trajectory_document = build_document(12, 1, 4)
     trajectory = generate(TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4))
     assert [segment for segment, _ in trajectory.ramps] == [2, 6]
     # 12 platforms, the ramps for segments 2 and 6, plus the architecture.
-    assert len(trajectory_document.world_meshes()) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(push_pad_boxes(trajectory))
+    trajectory_architecture = architecture_boxes(trajectory)
+    trajectory_base = trajectory_architecture[0]
+    trajectory_base_top = trajectory_base.center[2] + trajectory_base.size[2] / 2.0
+    assert len(trajectory_document.world_meshes()) == 12 + 2 + len(trajectory_architecture) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(decor_pieces(trajectory, trajectory_base_top)) + len(skyline_boxes(trajectory, trajectory_base, 1)) + len(push_pad_boxes(trajectory))
 
 
 def test_cli_gen_trajectory(tmp_path: Path) -> None:
@@ -434,7 +458,10 @@ def test_cli_gen_trajectory(tmp_path: Path) -> None:
         TrajectoryParams.for_preset("medium", count=12, seed=1, ramp_every=4, wave_len=None)
     )
     assert [segment for segment, _ in trajectory.ramps] == [3, 7]
-    assert len(meshes) == 12 + 2 + len(architecture_boxes(trajectory)) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(push_pad_boxes(trajectory))
+    architecture = architecture_boxes(trajectory)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
+    assert len(meshes) == 12 + 2 + len(architecture) + len(zone_boxes(trajectory)) + len(room_supports(trajectory)) + len(decor_pieces(trajectory, base_top)) + len(skyline_boxes(trajectory, base, 1)) + len(push_pad_boxes(trajectory))
     for mesh, platform in zip(meshes[:12], trajectory.platforms):
         low, high = mesh_world_aabb(mesh)
         assert low == pytest.approx(platform.aabb.min, abs=1e-9)

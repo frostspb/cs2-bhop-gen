@@ -19,6 +19,8 @@ Direction approved 2026-12-19; each item via Approval Gate.
 4. **Light procedural decor off the jump path.** Contrast curbs / borders flush with
    the platform tops, self-lit neon edging and arrow patterns in the night theme,
    beacon arches on checkpoints, rare vanilla props on the base slab.
+   DONE 2026-12-25 (`docs/DEVLOG.md`): glow curbs, gates, entry markers, trusses and
+   skyline towers. Not taken: neon arrow patterns, props on the base slab.
 5. **Multiplayer out of the box.** Every map carries `point_servercommand` +
    `logic_auto` (`OnMapSpawn`) and sets the server bhop cvars itself:
    `sv_enablebunnyhopping 1`, `sv_autobunnyhopping 1`, `sv_airaccelerate 150`,

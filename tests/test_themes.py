@@ -18,9 +18,11 @@ from bhop_gen.layouts import (
     PUSH_PAD_MARGIN,
     PUSH_PAD_THICKNESS,
     architecture_boxes,
+    decor_pieces,
     linear_map,
     push_pad_boxes,
     room_supports,
+    skyline_boxes,
     trajectory_map,
     zone_boxes,
 )
@@ -178,6 +180,10 @@ def _valid_payload() -> dict:
                 "push": "materials/a/push.vmat",
                 "room": "materials/a/room.vmat",
                 "ground": ["materials/a/ground_a.vmat", "materials/a/ground_b.vmat"],
+                "glow": "materials/a/glow.vmat",
+                "glow_accent": "materials/a/glow_accent.vmat",
+                "glow_beam": "materials/a/glow_beam.vmat",
+                "skyline": ["materials/a/skyline_a.vmat", "materials/a/skyline_b.vmat"],
                 "sky": {"skyname": "materials/sky/sky.vmat"},
                 "light": {"color": "255 255 255", "brightness": "0.7", "skyintensity": "1.0"},
             }
@@ -353,8 +359,12 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
     platform_count = len(traj.platforms)
     ramp_count = len(traj.ramps)
     architecture = architecture_boxes(traj)
+    base = architecture[0]
+    base_top = base.center[2] + base.size[2] / 2.0
     rooms = zone_boxes(traj)
     supports = room_supports(traj)
+    decor = decor_pieces(traj, base_top)
+    skyline = skyline_boxes(traj, base, 0)
     pads = push_pad_boxes(traj)
     assert len(pads) == sum(
         1 for ascent in traj.ascents if ascent.kind == "push" and ascent.shaft_aabb
@@ -368,6 +378,8 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
         + len(architecture)
         + len(rooms)
         + len(supports)
+        + len(decor)
+        + len(skyline)
         + len(pads)
     )
 
@@ -402,6 +414,18 @@ def test_trajectory_map_uses_all_theme_slots() -> None:
     for mesh in meshes[offset : offset + len(supports)]:
         assert _mesh_material(mesh) == theme.room
     offset += len(supports)
+    role_materials = {
+        "structure": theme.base_alt,
+        "glow": theme.glow,
+        "glow_accent": theme.glow_accent,
+        "glow_beam": theme.glow_beam,
+    }
+    for mesh, piece in zip(meshes[offset : offset + len(decor)], decor):
+        assert _mesh_material(mesh) == role_materials[piece.role]
+    offset += len(decor)
+    for mesh, (_, variant) in zip(meshes[offset : offset + len(skyline)], skyline):
+        assert _mesh_material(mesh) == theme.skyline[variant]
+    offset += len(skyline)
     for mesh in meshes[offset : offset + len(pads)]:
         assert _mesh_material(mesh) == theme.push
 
@@ -542,10 +566,24 @@ def _pak01_entries() -> set[str]:
     return read_vpk_tree(vpk)
 
 
+@lru_cache(maxsize=1)
+def _core_pak01_entries() -> set[str]:
+    vpk = cs2_root() / "game" / "core" / "pak01_dir.vpk"
+    if not vpk.is_file():
+        pytest.skip(f"core pak01_dir.vpk not found under {cs2_root()}")
+    return read_vpk_tree(vpk)
+
+
 def test_every_theme_material_and_sky_exists_in_pak01() -> None:
     entries = _pak01_entries()
+    core_entries = _core_pak01_entries()
     themes = load_themes()
     for theme in themes.values():
         paths = list(theme.slots.values()) + list(theme.ground) + [theme.skyname]
         for path in paths:
             assert f"{path}_c" in entries, f"{theme.name}: {path} missing from pak01_dir.vpk"
+        decor = [theme.glow, theme.glow_accent, theme.glow_beam, *theme.skyline]
+        for path in decor:
+            # materials/dev lives in game/core or game/csgo depending on the asset.
+            archive = (core_entries | entries) if path.startswith("materials/dev/") else entries
+            assert f"{path}_c" in archive, f"{theme.name}: {path} missing from pak01_dir.vpk"

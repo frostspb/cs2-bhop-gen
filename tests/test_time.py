@@ -178,7 +178,12 @@ def test_day_output_matches_pre_stage_3_4_anchor() -> None:
         # Re-pinned 2026-12-24: mirrored pair base gap / lateral shift, top-tier
         # chute guarantee, push receiver footprint fixed at PUSH_RECEIVER_SIZE
         # and per-preset ascent heights (medium 672, hard 832).
-        ("traj_default", build_document(12, 1, 4), "932d79266b7a4451a5060976d84c978941ebf84b287da67a25201773720e7b98"),
+        # Re-pinned 2026-12-25: decor + skyline brushes joined trajectory maps.
+        (
+            "traj_default",
+            build_document(12, 1, 4),
+            "e7724f830050468a4c10bb6f348a0e2a13d81f479fc3d456f88851d73a3aae87",
+        ),
         (
             "linear_concrete",
             build_document(5, 0, 0, theme="concrete_facility"),
