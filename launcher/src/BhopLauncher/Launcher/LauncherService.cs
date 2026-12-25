@@ -21,12 +21,18 @@ public sealed class LauncherService
         string cs2Root,
         Action<string> appendFormatted,
         Action<BuildStage> stageChanged,
+        Action<string> detailChanged,
+        Action<double> progressChanged,
+        Action<string> previewAvailable,
         Action<TimeSpan> elapsed,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(appendFormatted);
         ArgumentNullException.ThrowIfNull(stageChanged);
+        ArgumentNullException.ThrowIfNull(detailChanged);
+        ArgumentNullException.ThrowIfNull(progressChanged);
+        ArgumentNullException.ThrowIfNull(previewAvailable);
         ArgumentNullException.ThrowIfNull(elapsed);
         request.Validate();
         if (_runner is null)
@@ -39,6 +45,9 @@ public sealed class LauncherService
         appendFormatted(BuildPipeline.FormatLogLine($"> bhop_gen {string.Join(' ', arguments)}"));
         var pipeline = new BuildPipeline(_runner, arguments, command);
         pipeline.StageChanged += stageChanged;
+        pipeline.DetailChanged += detailChanged;
+        pipeline.ProgressChanged += progressChanged;
+        pipeline.PreviewAvailable += previewAvailable;
         pipeline.Elapsed += elapsed;
         pipeline.Log += appendFormatted;
         var result = await pipeline.RunAsync(ct).ConfigureAwait(false);

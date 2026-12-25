@@ -15,14 +15,21 @@ public sealed class PythonRunner : IPythonRunner
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(moduleArguments);
-        var arguments = new List<string> { "-m", "bhop_gen" };
+        var arguments = new List<string> { "-u", "-m", "bhop_gen" };
         arguments.AddRange(moduleArguments);
+        var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in _location.EnvironmentVariables)
+        {
+            environment[pair.Key] = pair.Value;
+        }
+
+        environment["PYTHONUNBUFFERED"] = "1";
         return ProcessRunner.RunAsync(
             _location.PythonExePath,
             arguments,
             _location.InstallDirectory,
             onOutput,
-            _location.EnvironmentVariables,
+            environment,
             ct);
     }
 }

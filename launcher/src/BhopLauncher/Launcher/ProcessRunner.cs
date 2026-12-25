@@ -101,9 +101,39 @@ public static class ProcessRunner
 
     private static async Task PumpAsync(StreamReader reader, Action<string> emit)
     {
-        while (await reader.ReadLineAsync().ConfigureAwait(false) is { } line)
+        // Compiler progress bars use bare '\r' (and lines may carry '\r'); split on both
+        // terminators and emit every non-empty segment immediately so stages update live.
+        var buffer = new char[1024];
+        var pending = new StringBuilder();
+        while (true)
         {
-            emit(line);
+            var read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            for (var i = 0; i < read; i++)
+            {
+                var value = buffer[i];
+                if (value is '\r' or '\n')
+                {
+                    if (pending.Length > 0)
+                    {
+                        emit(pending.ToString());
+                        pending.Clear();
+                    }
+                }
+                else
+                {
+                    pending.Append(value);
+                }
+            }
+        }
+
+        if (pending.Length > 0)
+        {
+            emit(pending.ToString());
         }
     }
 

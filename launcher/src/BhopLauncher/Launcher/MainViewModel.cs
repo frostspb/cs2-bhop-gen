@@ -10,6 +10,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private readonly SynchronizationContext? _syncContext;
     private readonly SettingsStore? _settings;
     private readonly Func<string?> _locateCs2Root;
+    private readonly ISoundNotifier? _sound;
     private readonly LauncherService _service;
     private readonly LogBuffer _log = new();
     private readonly RelayCommand[] _commands;
@@ -24,6 +25,9 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
     private bool _isBusy;
     private BuildStage _stage = BuildStage.Idle;
     private BuildCommand _activeCommand = BuildCommand.Generate;
+    private double _stageProgress;
+    private string _stageDetail = string.Empty;
+    private TrajectoryPreview? _preview;
     private TimeSpan _elapsed;
     private MapEntry? _selectedMapEntry;
 
@@ -32,12 +36,14 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         Func<string, bool>? confirm = null,
         string? cs2Root = null,
         SettingsStore? settings = null,
-        Func<string?>? locateCs2Root = null)
+        Func<string?>? locateCs2Root = null,
+        ISoundNotifier? sound = null)
     {
         _confirm = confirm;
         _syncContext = SynchronizationContext.Current;
         _settings = settings;
         _locateCs2Root = locateCs2Root ?? (() => SteamLocator.FindCs2Root());
+        _sound = sound;
         _service = new LauncherService(runner);
         _cs2Root = Cs2Locator.NormalizeRoot(cs2Root);
 
@@ -131,7 +137,15 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
 
     public string StageName => _stage.DisplayName();
 
-    public double StageProgress => BuildStages.Progress(_activeCommand, _stage);
+    public double StageProgress => _stageProgress;
+
+    public string StageDetail => _stageDetail;
+
+    public TrajectoryPreview? Preview
+    {
+        get => _preview;
+        private set => SetField(ref _preview, value);
+    }
 
     public bool IsStageIndeterminate => IsBusy && _stage == BuildStage.Idle;
 

@@ -571,3 +571,38 @@ Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_
 - `dotnet build` 0 warnings, `dotnet test` 82 passed (main session), Release build 0 warnings.
 - `scripts/package_launcher.ps1` OK; `Icon.ExtractAssociatedIcon` finds the icon in the published exe.
 - Not done: the user has not seen the new screen yet; no map compile, no `cs2.exe`.
+
+
+## 2026-12-26 - Stage 4.5: completion sound, live compile stages, 2D course preview
+
+- Python streaming (variant B, closes the 4.0b limit): `compiler/runner.py` `compile_map(..., on_line=None)`;
+  with a callback the compiler runs through `subprocess.Popen` (stdin closed after writing `""`,
+  `stderr=STDOUT`, reader thread, timeout -> `taskkill /F /T` + `TimeoutExpired`), every line is
+  forwarded immediately and still accumulated for `parse_summary`. Without a callback the injected
+  `runner=` path is unchanged. `cli._compile` streams the lines to stdout, `flush=True` on the lines
+  that precede a long step.
+- Ground truth for the stage parser: one real compile of `bhop_stage45` (`--count 4`), 921 s,
+  `OK: 29 compiled`. VIS3 = 886 s (382,758 clusters), vrad3 = 30 s, packing ~2 s. Markers:
+  `Building map "maps\<name>"...`, `Building map visibility`, `Visibility complete in`,
+  `Bake Lighting`, `Compute block i/N on GPU`, `Baked Lighting Total Time`, `--> Map build finished.`,
+  `Pack <name>.vpk (`, `VPK: Wrote file`, `OK: N compiled`. Compiler lines end with CRLF and
+  progress bars use a bare CR.
+- Launcher stages: Генерация -> Проверка досягаемости -> Геометрия -> Видимость (VIS3) ->
+  Запекание света vrad3 -> Упаковка .vpk -> Локальная копия -> Готово; weights 2/2/4/50/30/6/1.
+  Baking advances by `Compute block i/N`; Visibility has no counter, so it nudges by elapsed time
+  (`min(elapsed / 600 s, 0.9)` via an injected clock). `StageDetail` shows the last marker line.
+- Transport: `python -u` + `PYTHONUNBUFFERED=1`; `ProcessRunner` splits on LF and CR.
+- Sound: `ISoundNotifier` / `SystemSoundNotifier` (`SystemSounds.Asterisk` / `.Hand`); exactly one
+  cue at the end of the whole operation, cancel is silent.
+- Preview: `preview.py` writes `<name>.preview.json` next to the `.vmap` (items: start, platform,
+  finish, ramp, chute, push as AABBs; 0.64 ms for count 24) and the CLI prints `preview: <path>`;
+  `TrajectoryPreview` (System.Text.Json, normalised 0..1 top and side projections) +
+  `Controls/CoursePreview.cs` (DrawingGroup, panels «Сверху» and «Сбоку»).
+
+### Acceptance
+- `ruff` clean; pytest 497 passed; `snapshot_hashes.py` identical (75 entries).
+- `dotnet build` 0 warnings, `dotnet test` 110 passed; `scripts/package_launcher.ps1` OK.
+- User run on a real `all` build from `launcher\dist`: preview, live bar with VIS3 detail line,
+  streaming log and the completion sound all work.
+- Open: VIS3 dominates the build (Stage 5); the map was compiled without a lightmap resolution volume
+  (`WARNING! No lightmap resolution volumes set`).

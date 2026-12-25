@@ -23,7 +23,7 @@ public sealed partial class MainViewModel
         if (vpkPath is null)
         {
             AppendLog($"Ошибка: .vpk для карты {request.Name} не найден ({paths.AddonVpkPath} или {paths.TargetVpkPath}). Сначала соберите карту.");
-            return Task.CompletedTask;
+            return Task.FromResult(OperationOutcome.Failure);
         }
 
         using var process = Cs2Launcher.Launch(Cs2Root, request.Name, vpkPath, ct);
@@ -31,7 +31,7 @@ public sealed partial class MainViewModel
         RefreshMaps();
         SelectMap(request.Name);
         SaveSettings();
-        return Task.CompletedTask;
+        return Task.FromResult(OperationOutcome.Success);
     });
 
     public Task CleanVpkAsync() => RunPipelineAsync(_ =>
@@ -40,7 +40,7 @@ public sealed partial class MainViewModel
         if (_confirm is null || !_confirm(question))
         {
             AppendLog("Очистка отменена.");
-            return Task.CompletedTask;
+            return Task.FromResult(OperationOutcome.Cancelled);
         }
 
         var deleted = VpkCleaner.Clean(Cs2Root);
@@ -53,7 +53,7 @@ public sealed partial class MainViewModel
         }
 
         RefreshMaps();
-        return Task.CompletedTask;
+        return Task.FromResult(OperationOutcome.Success);
     });
 
     public void LoadSettings()
@@ -133,36 +133,60 @@ public sealed partial class MainViewModel
             Cs2Root,
             AppendFormatted,
             stage => Post(() => ApplyStage(stage)),
+            detail => Post(() => ApplyDetail(detail)),
+            progress => Post(() => ApplyProgress(progress)),
+            path => Post(() => ApplyPreview(path)),
             elapsed => Post(() => Elapsed = elapsed),
             ct);
-        if (result is { WasCancelled: false, ExitCode: 0 })
+        if (result is null)
         {
-            RefreshMaps();
-            SelectMap(request.Name);
-            SaveSettings();
+            return OperationOutcome.Failure;
         }
+
+        if (result.WasCancelled)
+        {
+            return OperationOutcome.Cancelled;
+        }
+
+        if (result.ExitCode != 0)
+        {
+            return OperationOutcome.Failure;
+        }
+
+        RefreshMaps();
+        SelectMap(request.Name);
+        SaveSettings();
+        return OperationOutcome.Success;
     });
 
-    private async Task RunPipelineAsync(Func<CancellationToken, Task> pipeline)
+    private async Task RunPipelineAsync(Func<CancellationToken, Task<OperationOutcome>> pipeline)
     {
         if (IsBusy)
         {
             return;
         }
 
+        Preview = null;
         using var cts = new CancellationTokenSource();
         _cts = cts;
         IsBusy = true;
+        var outcome = OperationOutcome.Failure;
         try
         {
-            await pipeline(cts.Token);
+            outcome = await pipeline(cts.Token);
+            if (cts.Token.IsCancellationRequested)
+            {
+                outcome = OperationOutcome.Cancelled;
+            }
         }
         catch (OperationCanceledException)
         {
+            outcome = OperationOutcome.Cancelled;
             AppendLog("Операция отменена.");
         }
         catch (Exception ex)
         {
+            outcome = OperationOutcome.Failure;
             AppendLog($"Ошибка: {ex.Message}");
         }
         finally
@@ -170,16 +194,29 @@ public sealed partial class MainViewModel
             _cts = null;
             IsBusy = false;
         }
+
+        if (outcome == OperationOutcome.Failure)
+        {
+            Preview = null;
+            _sound?.Failure();
+        }
+        else if (outcome == OperationOutcome.Success)
+        {
+            _sound?.Success();
+        }
     }
 
     private void BeginStage(BuildCommand command)
     {
         _activeCommand = command;
         _stage = BuildStages.StagesFor(command)[0];
+        _stageProgress = BuildStages.Progress(command, _stage);
+        _stageDetail = string.Empty;
         _elapsed = TimeSpan.Zero;
         OnPropertyChanged(nameof(Stage));
         OnPropertyChanged(nameof(StageName));
         OnPropertyChanged(nameof(StageProgress));
+        OnPropertyChanged(nameof(StageDetail));
         OnPropertyChanged(nameof(IsStageIndeterminate));
         OnPropertyChanged(nameof(Elapsed));
         OnPropertyChanged(nameof(ElapsedText));
@@ -193,9 +230,37 @@ public sealed partial class MainViewModel
         }
 
         _stage = stage;
+        _stageProgress = Math.Max(_stageProgress, BuildStages.Progress(_activeCommand, stage));
         OnPropertyChanged(nameof(Stage));
         OnPropertyChanged(nameof(StageName));
         OnPropertyChanged(nameof(StageProgress));
+    }
+
+    private void ApplyDetail(string detail)
+    {
+        if (string.Equals(_stageDetail, detail, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _stageDetail = detail;
+        OnPropertyChanged(nameof(StageDetail));
+    }
+
+    private void ApplyProgress(double progress)
+    {
+        if (Math.Abs(_stageProgress - progress) < 1e-6)
+        {
+            return;
+        }
+
+        _stageProgress = progress;
+        OnPropertyChanged(nameof(StageProgress));
+    }
+
+    private void ApplyPreview(string path)
+    {
+        Preview = TrajectoryPreview.TryLoad(path);
     }
 
     private void SelectMap(string? name)
@@ -250,5 +315,12 @@ public sealed partial class MainViewModel
     {
         _log.AppendLine(formattedLine);
         OnPropertyChanged(nameof(Log));
+    }
+
+    private enum OperationOutcome
+    {
+        Success,
+        Failure,
+        Cancelled,
     }
 }

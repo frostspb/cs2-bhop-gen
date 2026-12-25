@@ -17,7 +17,8 @@ public partial class MainWindow : Window
         var viewModel = new MainViewModel(
             runner,
             Confirm,
-            settings: new SettingsStore(SettingsStore.DefaultPath));
+            settings: new SettingsStore(SettingsStore.DefaultPath),
+            sound: new SystemSoundNotifier());
         DataContext = viewModel;
         viewModel.LoadSettings();
     }

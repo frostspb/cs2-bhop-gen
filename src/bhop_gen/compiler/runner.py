@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import queue
 import re
 import subprocess
+import sys
+import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+_REAL_POPEN = subprocess.Popen
 
 DEFAULT_CS2_ROOT = Path(
     r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"
@@ -79,33 +84,112 @@ class CompileResult:
         )
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Force-kill ``proc`` and its children (``taskkill /T`` on Windows)."""
+    if sys.platform == "win32":
+        try:
+            killer = _REAL_POPEN(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            killer.wait(timeout=10.0)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_streaming(
+    command: list[str],
+    cwd: Path,
+    timeout: float,
+    on_line: Callable[[str], None],
+) -> tuple[int, str]:
+    """Run ``command``, forwarding every output line immediately; return (returncode, log)."""
+    proc = subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdin=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    if proc.stdin is not None:
+        proc.stdin.write("")
+        proc.stdin.close()
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        try:
+            if proc.stdout is not None:
+                for line in iter(proc.stdout.readline, ""):
+                    lines.put(line)
+        finally:
+            lines.put(None)
+
+    thread = threading.Thread(target=_reader, daemon=True)
+    thread.start()
+    deadline = time.perf_counter() + timeout
+    buffer: list[str] = []
+    try:
+        while True:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(command, timeout, output="".join(buffer))
+            try:
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                raise subprocess.TimeoutExpired(
+                    command, timeout, output="".join(buffer)
+                ) from None
+            if line is None:
+                break
+            buffer.append(line)
+            on_line(line)
+        returncode = proc.wait(timeout=max(0.0, deadline - time.perf_counter()))
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        thread.join(timeout=2.0)
+        raise
+    return returncode, "".join(buffer)
+
+
 def compile_map(
     vmap: Path,
     cs2_root: Path = DEFAULT_CS2_ROOT,
     timeout: float = 1800.0,
     runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    on_line: Callable[[str], None] | None = None,
 ) -> CompileResult:
     exe = compiler_exe(cs2_root)
     command = build_command(cs2_root, vmap)
     started = time.perf_counter()
-    completed = runner(
-        command,
-        cwd=exe.parent,
-        input="",
-        capture_output=True,
-        text=True,
-        errors="replace",
-        timeout=timeout,
-    )
+    if on_line is None:
+        completed = runner(
+            command,
+            cwd=exe.parent,
+            input="",
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+        )
+        returncode = completed.returncode
+        stdout = completed.stdout or ""
+    else:
+        returncode, stdout = _run_streaming(command, exe.parent, timeout, on_line)
     duration_s = time.perf_counter() - started
-    stdout = completed.stdout or ""
     try:
         stats: CompileStats | None = parse_summary(stdout)
     except ValueError:
         stats = None
     return CompileResult(
         command=command,
-        returncode=completed.returncode,
+        returncode=returncode,
         duration_s=duration_s,
         stdout=stdout,
         stats=stats,

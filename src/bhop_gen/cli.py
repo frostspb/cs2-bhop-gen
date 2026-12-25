@@ -22,6 +22,7 @@ from bhop_gen.geometry.trajectory import (
 )
 from bhop_gen.kv3.schema import MapDocument
 from bhop_gen.layouts import linear_map, trajectory_map
+from bhop_gen.preview import write_preview
 from bhop_gen.push_lab import format_lab_report, lab_variants, push_lab_map
 from bhop_gen.themes import (
     DEFAULT_THEME,
@@ -253,12 +254,12 @@ def _generate(
         count, seed, ramp_every, preset, waves, ascent_height, secrets
     )
     preset_theme = resolve_theme(theme, seed)
-    print(f"theme: {preset_theme.name}")
-    print(f"time: {time_preset.name}")
+    print(f"theme: {preset_theme.name}", flush=True)
+    print(f"time: {time_preset.name}", flush=True)
     if trajectory is not None and validate:
         report = check_trajectory(trajectory, preset=preset)
         for line in report.lines():
-            print(line)
+            print(line, flush=True)
         if not report.ok:
             raise ValueError(
                 f"reachability: {len(report.violations)} violation(s), no .vmap written"
@@ -271,7 +272,10 @@ def _generate(
     text = document.dump()
     vmap.parent.mkdir(parents=True, exist_ok=True)
     vmap.write_text(text, encoding="utf-8")
-    print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)")
+    print(f"wrote {vmap} ({len(text.encode('utf-8'))} bytes)", flush=True)
+    if trajectory is not None:
+        preview_path = write_preview(trajectory, vmap.with_suffix(".preview.json"))
+        print(f"preview: {preview_path}", flush=True)
 
 
 def _validation_enabled(args: argparse.Namespace) -> bool:
@@ -285,8 +289,15 @@ def _validation_enabled(args: argparse.Namespace) -> bool:
     )
 
 
+def _stream_line(line: str) -> None:
+    """Print one compiler output line immediately without doubling its newline."""
+    if not line.endswith("\n"):
+        line += "\n"
+    print(line, end="", flush=True)
+
+
 def _compile(vmap: Path, cs2_root: Path) -> CompileResult:
-    result = compile_map(vmap, cs2_root=cs2_root)
+    result = compile_map(vmap, cs2_root=cs2_root, on_line=_stream_line)
     stats = result.stats
     print(f"compiled: {stats.compiled if stats else 'unknown'}")
     print(f"failed: {stats.failed if stats else 'unknown'}")

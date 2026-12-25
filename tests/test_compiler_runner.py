@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,115 @@ def test_compile_map_fails_on_failed_stats(tmp_path: Path) -> None:
     )
     assert result.stats == rc.CompileStats(3, 2, 0)
     assert result.ok is False
+
+
+class _FakeStdin:
+    def __init__(self) -> None:
+        self.writes: list[str] = []
+        self.closed = False
+
+    def write(self, text: str) -> None:
+        self.writes.append(text)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeStdout:
+    def __init__(self, lines: list[str], release) -> None:
+        self._lines = list(lines)
+        self._release = release
+
+    def readline(self) -> str:
+        if self._lines:
+            return self._lines.pop(0)
+        if self._release is not None:
+            self._release.wait()
+        return ""
+
+
+class _FakePopen:
+    instances: list["_FakePopen"] = []
+    block_after_lines = False
+
+    def __init__(self, cmd, **kwargs) -> None:
+        self.cmd = cmd
+        self.kwargs = kwargs
+        self.pid = 999999
+        self.stdin = _FakeStdin()
+        self.returncode: int | None = None
+        self.killed = False
+        self._release = threading.Event() if self.block_after_lines else None
+        self.stdout = _FakeStdout(["Starting compile...\n", SUCCESS_LOG.splitlines(True)[-1]], self._release)
+        if not self.block_after_lines:
+            self.returncode = 0
+        _FakePopen.instances.append(self)
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+        if self._release is not None:
+            self._release.set()
+
+    def wait(self, timeout=None) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+def test_compile_map_on_line_streams_and_accumulates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vmap = tmp_path / "content" / "csgo_addons" / "bhop_ai" / "maps" / "x.vmap"
+    vmap.parent.mkdir(parents=True)
+    vmap.write_text("dummy")
+    vpk = tmp_path / "game" / "csgo_addons" / "bhop_ai" / "maps" / "x.vpk"
+    vpk.parent.mkdir(parents=True)
+    vpk.write_text("vpk")
+
+    _FakePopen.instances = []
+    _FakePopen.block_after_lines = False
+    monkeypatch.setattr(rc.subprocess, "Popen", _FakePopen)
+    seen: list[str] = []
+    result = rc.compile_map(
+        vmap, cs2_root=tmp_path, timeout=60.0, on_line=seen.append
+    )
+
+    assert seen == ["Starting compile...\n", SUCCESS_LOG.splitlines(True)[-1]]
+    assert result.stdout == "".join(seen)
+    assert result.stats == rc.CompileStats(15, 0, 0)
+    assert result.returncode == 0
+    assert result.ok is True
+    proc = _FakePopen.instances[0]
+    expected_exe = tmp_path / "game" / "bin" / "win64" / "resourcecompiler.exe"
+    assert proc.cmd == [str(expected_exe), "-v", "-i", str(vmap)]
+    assert proc.kwargs["cwd"] == expected_exe.parent
+    assert proc.kwargs["stdin"] is subprocess.PIPE
+    assert proc.kwargs["stdout"] is subprocess.PIPE
+    assert proc.kwargs["stderr"] is subprocess.STDOUT
+    assert proc.kwargs["text"] is True
+    assert proc.kwargs["errors"] == "replace"
+    assert proc.stdin.writes == [""]
+    assert proc.stdin.closed is True
+    assert proc.killed is False
+
+
+def test_compile_map_on_line_timeout_kills_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vmap = tmp_path / "content" / "csgo_addons" / "bhop_ai" / "maps" / "x.vmap"
+    vmap.parent.mkdir(parents=True)
+    vmap.write_text("dummy")
+
+    _FakePopen.instances = []
+    _FakePopen.block_after_lines = True
+    try:
+        monkeypatch.setattr(rc.subprocess, "Popen", _FakePopen)
+        seen: list[str] = []
+        with pytest.raises(subprocess.TimeoutExpired) as excinfo:
+            rc.compile_map(vmap, cs2_root=tmp_path, timeout=0.2, on_line=seen.append)
+        assert excinfo.value.timeout == 0.2
+        assert seen == ["Starting compile...\n", SUCCESS_LOG.splitlines(True)[-1]]
+        assert _FakePopen.instances[0].killed is True
+    finally:
+        _FakePopen.block_after_lines = False
