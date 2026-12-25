@@ -32,6 +32,7 @@ from bhop_gen.geometry import (
 )
 from bhop_gen.geometry.aabb import Aabb
 from bhop_gen.geometry.ballistics import RAMP_LANDING_MARGIN, SV_GRAVITY
+from bhop_gen.geometry.mesh import _vec3, mesh_world_aabb
 from bhop_gen.geometry.ramps import PITCH_MAX, PITCH_MIN, SurfRamp, landing_point
 from bhop_gen.geometry.reachability import check_trajectory
 from bhop_gen.geometry.reachability.check_chutes import CHUTE_EXIT_SPEED_MAX
@@ -504,3 +505,28 @@ def test_chute_planned_segment_never_sinks_the_course() -> None:
         if violation.code.startswith("chute")
     }
     assert codes == set(), codes
+
+
+def test_chute_brush_world_aabb_matches_model() -> None:
+    traj = generate(TrajectoryParams.for_preset("medium", count=24, seed=0))
+    assert traj.chutes
+    meshes = trajectory_map(traj).world_meshes()
+    for index, chute in traj.chutes:
+        entry_top = traj.platforms[index].center[2]
+        landing_top = traj.platforms[index + 1].center[2]
+        assert chute.exit_point()[2] == pytest.approx(landing_top + CHUTE_EXIT_DROP)
+        assert chute.exit_point()[2] == pytest.approx(entry_top - CHUTE_DROP)
+        for brush in chute.brushes:
+            matches = [
+                mesh for mesh in meshes
+                if all(abs(a - b) < 1e-3 for a, b in zip(_vec3(mesh.get("origin")), brush.center))
+            ]
+            assert len(matches) == 1
+            low, high = mesh_world_aabb(matches[0])
+            box = brush.aabb
+            assert [coord for point in (low, high) for coord in point] == pytest.approx(
+                [coord for point in (box.min, box.max) for coord in point]
+            )
+            if brush.role == "floor":
+                assert high[2] == pytest.approx(entry_top)
+                assert high[2] - low[2] == pytest.approx(CHUTE_DROP + CHUTE_FLOOR_THICKNESS)

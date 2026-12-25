@@ -17,6 +17,8 @@ reported as ``warning`` findings:
   (single ramps are already covered by the wedge loop and skipped by label).
 * ``ramp_pair_landing_margin``: the ballistic hop from B's ridge-top far end
   lands at least ``RAMP_LANDING_MARGIN`` inside the landing platform edges.
+* ``pair_exit_height``: the landing platform top sits exactly
+  ``PAIR_EXIT_HEIGHT`` below the pair's actual exit z.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from typing import Dict, List, Set
 
 from ..aabb import min_clearance
 from ..ballistics import RAMP_LANDING_MARGIN
-from ..ramp_pair import PAIR_LATERAL_SPEED_MAX, RampPair
+from ..ramp_pair import PAIR_EXIT_HEIGHT, PAIR_LATERAL_SPEED_MAX, RampPair
 from ..ramps import landing_point
 from ..trajectory import Trajectory, pair_exit_origin
 from .check_ramps import _edge_margin
@@ -154,6 +156,26 @@ def _check_ramp_pairs(
                         severity="warning",
                     )
                 )
+        exit_z = pair.exit_point()[2]
+        exit_height = exit_z - landing.center[2]
+        if abs(exit_height - PAIR_EXIT_HEIGHT) > _EPS:
+            violations.append(
+                Violation(
+                    "pair_exit_height",
+                    index,
+                    (
+                        f"segment {index}: landing top is {exit_height:.1f} u below the "
+                        f"pair exit z (expected {PAIR_EXIT_HEIGHT:.0f})"
+                    ),
+                    {
+                        "exit_z": exit_z,
+                        "landing_top": landing.center[2],
+                        "actual": exit_height,
+                        "expected": PAIR_EXIT_HEIGHT,
+                    },
+                    severity="warning",
+                )
+            )
         target_z = departure.center[2] - segment.drop
         hop = landing_point(
             pair_exit_origin(pair),

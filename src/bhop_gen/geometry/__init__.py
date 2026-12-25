@@ -26,6 +26,7 @@ from .ramp_pair import PAIR_CROSS_DROP as PAIR_CROSS_DROP
 from .ramp_pair import PAIR_CROSS_GAP as PAIR_CROSS_GAP
 from .ramp_pair import PAIR_EXIT_BOOST as PAIR_EXIT_BOOST
 from .ramp_pair import PAIR_EXIT_CLEARANCE as PAIR_EXIT_CLEARANCE
+from .ramp_pair import PAIR_EXIT_HEIGHT as PAIR_EXIT_HEIGHT
 from .ramp_pair import PAIR_LATERAL_SHIFT as PAIR_LATERAL_SHIFT
 from .ramp_pair import PAIR_LATERAL_SPEED_MAX as PAIR_LATERAL_SPEED_MAX
 from .ramp_pair import PAIR_MIN_MAP_COUNT as PAIR_MIN_MAP_COUNT

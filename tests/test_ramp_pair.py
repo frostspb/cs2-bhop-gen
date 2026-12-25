@@ -15,6 +15,7 @@ from bhop_gen.geometry.ramp_pair import (
     PAIR_CROSS_GAP,
     PAIR_EXIT_BOOST,
     PAIR_EXIT_CLEARANCE,
+    PAIR_EXIT_HEIGHT,
     PAIR_LATERAL_SHIFT,
     PAIR_LATERAL_SPEED_MAX,
     PAIR_MIN_MAP_COUNT,
@@ -85,13 +86,14 @@ def _frame_samples(pair: RampPair, d: tuple[float, float], entry_speed: float) -
 def test_pair_constants_match_contract() -> None:
     assert PAIR_WEDGE_LENGTH == 448.0
     assert PAIR_OVERLAP == 0.375
-    assert PAIR_BASE_GAP == 48.0
+    assert PAIR_BASE_GAP == 16.0
     assert PAIR_CROSS_GAP == -PAIR_WEDGE_LENGTH * PAIR_OVERLAP == -168.0
-    assert PAIR_CROSS_DROP == 80.0
-    assert PAIR_RIDGE_GAP == 2 * BASE_WIDTH + PAIR_BASE_GAP == 304.0
-    assert PAIR_LATERAL_SHIFT == 264.0
+    assert PAIR_CROSS_DROP == 64.0
+    assert PAIR_RIDGE_GAP == 2 * BASE_WIDTH + PAIR_BASE_GAP == 272.0
+    assert PAIR_LATERAL_SHIFT == 240.0
     assert PAIR_LATERAL_SPEED_MAX == 480.0
     assert PAIR_EXIT_CLEARANCE == 96.0
+    assert PAIR_EXIT_HEIGHT == 96.0
     assert PAIR_EXIT_BOOST == pytest.approx(1.39)
     assert PAIR_MIN_MAP_COUNT == 24
     assert RAMP_LANDING_MARGIN == 24.0
@@ -226,7 +228,7 @@ def test_crossover_lands_inside_second_face(
 
     # Upper half of B's face, lateral speed within the expected band and under the cap.
     assert lateral < second.base_width / 2.0
-    assert 440.0 < cross.lateral_speed < 480.0
+    assert 460.0 < cross.lateral_speed < 478.0
     assert cross.lateral_speed < PAIR_LATERAL_SPEED_MAX
     assert cross.lateral_speed == pytest.approx(
         abs(PAIR_LATERAL_SHIFT) / cross.time, abs=1e-9

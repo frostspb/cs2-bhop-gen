@@ -126,9 +126,10 @@ def test_pair_seeds_are_clean(preset: Difficulty) -> None:
             departure = traj.platforms[segment.start]
             landing = traj.platforms[segment.end]
             assert landing.index == segment.end
-            # The committed drop includes PAIR_CROSS_DROP, so the landing top is
-            # the departure top minus segment.drop.
+            # The committed drop lands the slab PAIR_EXIT_HEIGHT below the pair's
+            # actual exit z, so the landing top is the departure top minus segment.drop.
             assert landing.center[2] == pytest.approx(departure.center[2] - segment.drop)
+            assert pair.exit_point()[2] - landing.center[2] == pytest.approx(96.0, abs=1e-6)
 
             ignored = {segment.start, segment.end}
             for wedge in pair.ramps:

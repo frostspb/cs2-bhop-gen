@@ -1,5 +1,7 @@
 """Rule 3 (mirrored ramp pairs): the four ``ramp_pair_*`` findings in isolation.
 
+The ``pair_exit_height`` check is covered in tests/test_ramp_pair_exit_height.py.
+
 Every fixture starts from a real generated Medium trajectory (count 30) whose
 first ramp pair is located by a small seed search.  A single geometric mutation
 (``dataclasses.replace`` on the ``Trajectory`` / ``RampPair`` / the landing
@@ -40,7 +42,7 @@ SEED_SEARCH = 40
 #: displacement PAIR_LATERAL_SHIFT is covered in less time and v_lat rises.
 LATERAL_DROP = 48.0
 #: Shifts B along its base, i.e. towards the crossover point, eating the margin
-#: the point keeps from B's ridge line (40 u margin - 24 u shift = 16 < 24).
+#: the point keeps from B's ridge line (32 u margin - 24 u shift = 8 < 24).
 FACE_OFFSET = 24.0
 LANDING_SIZE = (128.0, 128.0, 64.0)
 LANDING_TARGET_MARGIN = 10.0  # XY margin the narrowed slab leaves the landing point

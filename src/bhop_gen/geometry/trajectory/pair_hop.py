@@ -37,8 +37,8 @@ def _pair_hop(course: "_Course", spec: "_SegSpec", seg_index: int, prev: "Platfo
               heading: float, d, exit_dist: float, hop_drop: float):
     """Ramp pair and landing slab of a pair descent, or None when a wedge clips."""
     from ..ramp_pair import (  # ramps: keep this local
-        PAIR_CROSS_DROP,
         PAIR_EXIT_CLEARANCE,
+        PAIR_EXIT_HEIGHT,
         build_ramp_pair,
     )
     from ..ramps import landing_point
@@ -73,10 +73,9 @@ def _pair_hop(course: "_Course", spec: "_SegSpec", seg_index: int, prev: "Platfo
         return None
     if any(overlap(wedge, shaft) for wedge in wedges for _, shaft in course.shafts):
         return None
-    # Both the launch point (B's ridge top) and the target top (the departure top
-    # minus the pair's own crossover drop) sit PAIR_CROSS_DROP lower, so the hop
-    # falls exactly ``hop_drop`` and lands as far as the single-ramp hop would.
-    target_z = prev.center[2] - PAIR_CROSS_DROP - hop_drop
+    # The landing top sits exactly PAIR_EXIT_HEIGHT below the pair's actual
+    # exit z; ``hop_drop`` only drove the RNG draw in _descent_hop.
+    target_z = pair.exit_point()[2] - PAIR_EXIT_HEIGHT
     landing = landing_point(
         pair_exit_origin(pair),
         pair.exit_velocity(params.ramp_entry_speed),

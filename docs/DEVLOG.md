@@ -444,3 +444,42 @@ into balconies.
 - ruff clean, 432 passed; snapshot re-pinned (75/75); validator sweep easy/medium/hard x
   seeds 0-9 at count 24: 30/30 maps, 30 pairs, 0 violations. No map compile in the agent
   session and no playtest; the map is to be rebuilt by hand.
+
+## 2026-12-25 — bhop_v9 playtest fixes (chute offset, surf pair exit height)
+
+### Chute brushes rendered in the sky (`geometry/brush_mesh.py`)
+- Symptom: in game the U-trough floated above the highest platform, far off its platform pair.
+  The slope itself was correct (downhill, `CHUTE_DROP` over `CHUTE_LENGTH`).
+- Cause: `sheared_box_mesh` wrote WORLD positions into the `position` stream and then also set
+  `origin = center`. A `CMapMesh` holds LOCAL positions (`scale_box` convention: world = origin +
+  position), so every chute brush was displaced by its own centre a second time on X, Y and Z.
+- Fix: positions are now `linear * (p - c0)`; normals, tangents and UV are unaffected (they are
+  built from position differences).
+- Test: `test_chute_brush_world_aabb_matches_model` asserts `mesh_world_aabb(mesh) == brush.aabb`
+  for every chute brush and the floor height chain: entry = platform top, exit = entry - 256,
+  exit = landing top + 96.
+
+### Surf pair (`geometry/ramp_pair.py`, `trajectory/waves.py`, `trajectory/pair_hop.py`, `reachability/check_pairs.py`)
+- Symptom: wedge B sat below the white landing slab and butted into its end (exit z only 11 u
+  above the landing top).
+- `PAIR_CROSS_DROP` 80 -> 64, `PAIR_LATERAL_SHIFT` 264 -> 240, `PAIR_BASE_GAP` 48 -> 16
+  (`PAIR_RIDGE_GAP` 272 derived, `PAIR_CROSS_GAP` -168 unchanged). Crossover lands `p = 32` down
+  B's face (margin 24); lateral speed 474.95 (slope 50) / 468.53 (slope 52) under the unchanged
+  `PAIR_LATERAL_SPEED_MAX` 480. The requested cross drop of 16 was rejected: the shorter fall
+  gives `v_lat` 652 / 636, over the cap on every pair.
+- New `PAIR_EXIT_HEIGHT = 96`: the landing platform top is planned 96 u below the pair's ACTUAL
+  exit z (committed pair drop = `prev_top - pair.exit_point()[2] + PAIR_EXIT_HEIGHT`, no longer
+  `drop + PAIR_CROSS_DROP`). Validator warning `pair_exit_height` (tol 1e-6) backs it.
+- Tests: `tests/test_ramp_pair_exit_height.py` (constants, 16 u base gap, `p = 32`, lateral
+  speed band, integrated exit height, validator proven live); pinned values updated in
+  `test_ramp_pair.py`, `test_reachability_features.py`, `test_ramp_pair_integration.py`.
+
+### Process notes
+- Sweep easy/medium/hard x seeds 0-9 at count 24 and 30: 60/60 maps, 60 pairs, exit height 96.0
+  on every pair, 0 errors, 0 validator codes.
+- ruff clean, 439 passed; snapshot re-pinned (75/75). `tests/test_chute.py` (~531 lines) and
+  `tests/test_ramp_pair.py` (409) are over the 350-line target: to be split separately.
+- No map compile and no playtest in the agent session; `bhop_v10` is rebuilt by hand.
+- Tooling: a `local-helper` run reported exit 0 for the snapshot write and the full suite while
+  changing nothing; the snapshot was stale (`snapshot_hashes.py` exit 1). Re-verified in the main
+  session. Always confirm snapshot/pytest in the main session before a commit.

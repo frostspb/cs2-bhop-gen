@@ -15,7 +15,9 @@ aligns with B's near end and A's far end sits at B's middle.
 The ridge gap is derived from the actual wedge width: ``2 * base_width +
 PAIR_BASE_GAP`` (the base edges sit ``PAIR_BASE_GAP`` apart on the axis and the
 faces never cross; a negative gap overlaps and forms an X); ``PAIR_RIDGE_GAP``
-is that value for the default width (256 + 48 = 304).  Lateral motion during
+is that value for the default width (256 + 16 = 272).  The landing platform
+top sits ``PAIR_EXIT_HEIGHT`` below the pair's exit z (``pair.exit_point()[2]``).
+Lateral motion during
 the crossover is modelled as constant velocity (a placeholder, like ``BOOST``,
 tuned in game): ``v_lat = PAIR_LATERAL_SHIFT / t``.
 """
@@ -30,13 +32,14 @@ from .ramps import BOOST, SurfRamp, flight_time
 
 PAIR_WEDGE_LENGTH: float = 448.0   # along-travel length of each wedge
 PAIR_OVERLAP: float = 0.375        # longitudinal overlap share of A and B
-PAIR_BASE_GAP: float = 48.0        # lateral gap between the two base edges on the axis
+PAIR_BASE_GAP: float = 16.0        # lateral gap between the two base edges on the axis
 PAIR_CROSS_GAP: float = -PAIR_WEDGE_LENGTH * PAIR_OVERLAP  # B near end vs A far end (derived)
-PAIR_CROSS_DROP: float = 80.0      # B ridge top below A ridge top
+PAIR_CROSS_DROP: float = 64.0      # B ridge top below A ridge top
 PAIR_RIDGE_GAP: float = 2.0 * 128.0 + PAIR_BASE_GAP  # ridge gap at the default width (2 x base_width + PAIR_BASE_GAP)
-PAIR_LATERAL_SHIFT: float = 264.0  # rightward rider displacement during the crossover
-PAIR_LATERAL_SPEED_MAX: float = 480.0  # validator cap on the crossover lateral speed (actual ~467)
+PAIR_LATERAL_SHIFT: float = 240.0  # rightward rider displacement during the crossover
+PAIR_LATERAL_SPEED_MAX: float = 480.0  # validator cap on the crossover lateral speed (actual ~475)
 PAIR_EXIT_CLEARANCE: float = 96.0    # free run between B's far end and the landing slab near edge
+PAIR_EXIT_HEIGHT: float = 96.0       # landing platform top below the pair's actual exit z
 PAIR_EXIT_BOOST: float = 1.39        # exit speed-up of a pair: the rider rides two wedges
 PAIR_MIN_MAP_COUNT: int = 24         # maps with at least this many platforms owe one pair
 
@@ -146,8 +149,8 @@ class RampPair:
         PAIR_LATERAL_SHIFT`` down B's face from B's ridge line (towards B's
         base, i.e. towards the travel axis), where ``ridge_gap = 2 *
         self.second.base_width + PAIR_BASE_GAP``; with the default width and
-        constants that is ``304 - 264 = 40`` (the upper part of the face, 88 u
-        above the base edge).  Lateral motion is a constant-velocity placeholder.
+        constants that is ``272 - 240 = 32`` (the upper part of the face, ~114 u
+        above the base edge at 50 degrees).  Lateral motion is a constant-velocity placeholder.
         """
         if launch == "mid":
             origin = _ridge_top_mid(self.first)

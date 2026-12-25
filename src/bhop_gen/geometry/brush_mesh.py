@@ -71,7 +71,9 @@ def sheared_box_mesh(
     ``spans[i]`` is the full world-space vector from the negative to the
     positive face along template local axis ``i`` (``X``, ``Y``, ``Z``).  The
     template local AABB is centred on its own centre, scaled per axis to each
-    span length and mapped through the resulting linear map ``M``.  Normals use
+    span length and mapped through the resulting linear map ``M``.  Positions
+    are written local to ``center`` and the returned mesh carries ``center`` in
+    ``origin`` (CMapMesh convention: world = local position + origin).  Normals use
     ``M^-T``, tangents use ``M`` (re-orthogonalised per row) and texture
     coordinates are rebuilt along each face loop at 1/64 uv per world unit.
     """
@@ -108,7 +110,7 @@ def sheared_box_mesh(
     normal_matrix = _inverse_transpose(linear)
 
     new_positions = [
-        tuple(center[i] + value for i, value in enumerate(_mat_vec(linear, _sub(p, c0))))
+        _mat_vec(linear, _sub(p, c0))
         for p in positions
     ]
     _write_stream(

@@ -51,11 +51,17 @@ def _segment_heading(course: _Course, seg_index: int, spec, turn: float):
 def _commit_segment(course: _Course, seg_index: int, spec, chosen, candidate_ramp,
                     rides_ramp, gap: float, drop: float, turn: float, heading: float,
                     is_pair: bool = False, is_chute: bool = False) -> None:
-    from ..ramp_pair import PAIR_CROSS_DROP  # ramp_pair imports ramps: keep this local
+    from ..ramp_pair import PAIR_EXIT_HEIGHT  # ramp_pair imports ramps: keep this local
     from .wave_candidates import _shaft_exit_prism  # local: wave_candidates imports this module
 
     candidate, shaft = chosen
-    committed_drop = drop + PAIR_CROSS_DROP if is_pair else drop
+    if is_pair:
+        # The landing top sits PAIR_EXIT_HEIGHT below the pair's actual exit z.
+        committed_drop = (
+            course.chain[-1].center[2] - candidate_ramp.exit_point()[2] + PAIR_EXIT_HEIGHT
+        )
+    else:
+        committed_drop = drop
     course.chain.append(candidate)
     course.platform_tiers.append(spec.tier)
     course.segments.append(
