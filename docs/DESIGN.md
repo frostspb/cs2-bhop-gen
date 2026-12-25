@@ -51,7 +51,13 @@ Direction approved 2026-12-19; each item via Approval Gate.
 
 ## Stage 4 - C# GUI launcher
 
-- 4.1 Skeleton (WinForms, net8.0-windows), settings (CS2 root, addon).
+- 4.0 Skeleton (WPF, `net8.0-windows`, folder `launcher/`): ViewModels without WPF types,
+  `python -m bhop_gen` via an async process runner (merged stdout/stderr, cancellation =
+  kill tree). Python runtime resolver: embedded `python\python.exe` + `bhop_gen\` next to the
+  exe first (Windows Embeddable Package, no pip needed: zero dependencies), `.venv` fallback
+  when run from the repo. `scripts/package_launcher.ps1` builds the self-contained
+  distribution (framework-dependent by default, `-SelfContained` optional).
+- 4.1 Settings (CS2 root, addon folder, target VPK folder).
 - 4.2 Generate / compile / launch via `cli.py` + `scripts/play_map.ps1`.
 - 4.3 Live stage progress bar for the build pipeline: process `stdout` parsed per
   stage + `CancellationToken` for cancel.

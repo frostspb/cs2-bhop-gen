@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <!--
+      Test-only relaxations of latest-all: xUnit naming conventions (CA1707), constant
+      argument arrays in assertions (CA1861), culture-neutral test literals (CA1305/CA1303),
+      general catches in fake runners (CA1031), and disposable test fixtures (CA1001/CA2000).
+    -->
+    <NoWarn>$(NoWarn);CA1303;CA1305;CA1307;CA1031;CA1707;CA1861;CA2007;CA1515;CA1062;CA1001;CA2000;CA1812</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\BhopLauncher\BhopLauncher.csproj" />
+  </ItemGroup>
+</Project>

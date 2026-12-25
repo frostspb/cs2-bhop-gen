@@ -6,6 +6,7 @@ build/
 dist/
 .pytest_cache/
 .vscode/
+.vs/
 .idea/
 .opencode/*.db*
 .opencode/memory/

@@ -1,0 +1,83 @@
+<Window x:Class="BhopLauncher.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:launcher="clr-namespace:BhopLauncher.Launcher"
+        Title="CS2 Bhop Generator"
+        Width="760"
+        Height="620"
+        MinWidth="640"
+        MinHeight="480">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Имя карты:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding MapName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Количество платформ:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />
+
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Пресет:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{x:Static launcher:MapRequest.Presets}" SelectedItem="{Binding Preset}" Margin="0,0,0,6" />
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="Тема:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{x:Static launcher:MapRequest.Themes}" SelectedItem="{Binding Theme}" Margin="0,0,0,6" />
+
+            <TextBlock Grid.Row="4" Grid.Column="0" Text="Время суток:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{x:Static launcher:MapRequest.Times}" SelectedItem="{Binding Time}" Margin="0,0,0,6" />
+
+            <TextBlock Grid.Row="5" Grid.Column="0" Text="Seed:" VerticalAlignment="Center" Margin="0,0,8,6" />
+            <Grid Grid.Row="5" Grid.Column="1" Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" Text="{Binding Seed, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Grid.Column="1" Content="🎲" Width="36" Margin="6,0,0,0" Command="{Binding RandomizeSeedCommand}" ToolTip="Случайный seed" />
+            </Grid>
+
+            <TextBlock Grid.Row="6" Grid.Column="0" Text="Папка CS2:" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding Cs2Root, UpdateSourceTrigger=PropertyChanged}" />
+        </Grid>
+
+        <WrapPanel Grid.Row="1" Margin="0,12,0,8">
+            <Button Content="Сгенерировать .vmap" Command="{Binding GenerateVmapCommand}" Padding="10,4" Margin="0,0,8,4" />
+            <Button Content="Собрать .vpk" Command="{Binding CompileVpkCommand}" Padding="10,4" Margin="0,0,8,4" />
+            <Button Content="Запустить в CS2" Command="{Binding LaunchCs2Command}" Padding="10,4" Margin="0,0,8,4" />
+            <Button Content="Очистить старые .vpk" Command="{Binding CleanVpkCommand}" Padding="10,4" Margin="0,0,8,4" />
+            <Button Content="Отмена" Command="{Binding CancelCommand}" Padding="10,4" Margin="0,0,8,4" />
+        </WrapPanel>
+
+        <ProgressBar Grid.Row="2" Height="6" IsIndeterminate="{Binding IsBusy}" Margin="0,0,0,8" />
+
+        <TextBox x:Name="LogTextBox"
+                 Grid.Row="3"
+                 IsReadOnly="True"
+                 AcceptsReturn="True"
+                 TextWrapping="NoWrap"
+                 VerticalScrollBarVisibility="Auto"
+                 HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas"
+                 Text="{Binding Log, Mode=OneWay}"
+                 TextChanged="OnLogTextChanged" />
+    </Grid>
+</Window>

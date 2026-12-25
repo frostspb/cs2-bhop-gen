@@ -524,3 +524,26 @@ Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_
 - Snapshot re-pinned: 30/30 `.vmap` changed, `params/*` byte-identical; `traj_default` golden in
   `test_time.py` re-pinned. `git diff --stat`: no changes under `geometry/` or `kv3/`.
 - Not done: map compile, emissive bake check, playtest.
+
+## 2026-12-25 - Stage 4.0: WPF launcher skeleton + embedded Python packaging
+
+- `launcher/`: WPF (`net8.0-windows`, no runtime NuGet packages), `Directory.Build.props` with
+  nullable + warnings as errors (`AnalysisLevel latest-all`, selected `NoWarn` per project).
+- MVVM without a toolkit: `MainViewModel` + hand-written `RelayCommand`; the ViewModel has no WPF
+  references and reaches Python through `IPythonRunner` (`PythonRunner` = `ProcessRunner` wrapper).
+- `Launcher/`: `MapRequest` (validation, `gen`/`compile`/`all` argument lists), `PythonResolver`
+  (embedded `python\python.exe` + `bhop_gen\` next to the exe first, repo `.venv` + `src` fallback),
+  `ProcessRunner` (merged stdout/stderr, cancel = kill process tree), `Cs2Locator`, `Cs2Launcher`
+  (LOCAL launch only: addon VPK -> `game\csgo\maps`, `play_map.ps1` arguments), `VpkCleaner`.
+- `scripts/package_launcher.ps1`: `dotnet publish` (framework-dependent by default, `-SelfContained`
+  optional) + pinned Windows Embeddable Package 3.12.10 (SHA256 checked, MD5 cross-checked against
+  python.org) + `src\bhop_gen` copy + `..` added to `python312._pth` + `--help` smoke test.
+- Decisions: WPF instead of the WinForms named in the old DESIGN 4.1; nothing is uploaded to the
+  Steam Workshop.
+
+### Acceptance
+- `dotnet build` 0 warnings, `dotnet test` 34 passed (main session).
+- Packaging: `launcher\dist` 23 MB (self-contained 177 MB); embedded `gen` of a 24-segment map
+  in 1.1 s with `reachability: OK`.
+- Not done: the WPF window was not opened by the agent (user checks it); input fields stay editable
+  while a pipeline runs (only commands are disabled); settings are not persisted (Stage 4.1).
