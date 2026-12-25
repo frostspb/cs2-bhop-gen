@@ -5,6 +5,7 @@
     <UseWPF>true</UseWPF>
     <AssemblyName>BhopLauncher</AssemblyName>
     <RootNamespace>BhopLauncher</RootNamespace>
+    <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <!--
       CA1303: Russian UI/log strings are literals by design (single-language tool).
       CA1031: pipeline boundaries catch Exception so no command can crash the app.
@@ -13,4 +14,7 @@
     -->
     <NoWarn>$(NoWarn);CA1303;CA1031;CA2007;CA1515;CA1062</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\AppIcon.ico" />
+  </ItemGroup>
 </Project>

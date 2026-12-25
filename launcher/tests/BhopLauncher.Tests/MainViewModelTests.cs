@@ -31,6 +31,15 @@ public sealed class MainViewModelTests : IDisposable
         Assert.Equal(Cs2Locator.DefaultRoot, vm.Cs2Root);
         Assert.Equal(string.Empty, vm.Log);
         Assert.False(vm.IsBusy);
+        Assert.True(vm.IsInputEnabled);
+        Assert.Equal(BuildStage.Idle, vm.Stage);
+        Assert.Equal("Готов к работе", vm.StageName);
+        Assert.Equal(0, vm.StageProgress);
+        Assert.False(vm.IsStageIndeterminate);
+        Assert.Equal(TimeSpan.Zero, vm.Elapsed);
+        Assert.Equal("00:00", vm.ElapsedText);
+        Assert.Empty(vm.Maps);
+        Assert.Null(vm.SelectedMapEntry);
     }
 
     [Fact]

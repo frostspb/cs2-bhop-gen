@@ -30,13 +30,30 @@ public static class Cs2Launcher
             throw new FileNotFoundException($"Compiled addon VPK not found: {paths.AddonVpkPath}", paths.AddonVpkPath);
         }
 
+        return Launch(cs2Root, mapName, paths.AddonVpkPath, ct);
+    }
+
+    /// <summary>Launches CS2 from an explicit VPK source, copying it into <c>game\csgo\maps</c> unless already there.</summary>
+    public static Process Launch(string? cs2Root, string mapName, string vpkPath, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(vpkPath);
+        var paths = Cs2Locator.Locate(cs2Root, mapName);
+        if (!File.Exists(vpkPath))
+        {
+            throw new FileNotFoundException($"Compiled VPK not found: {vpkPath}", vpkPath);
+        }
+
         if (!File.Exists(paths.ExePath))
         {
             throw new FileNotFoundException($"CS2 executable not found: {paths.ExePath}", paths.ExePath);
         }
 
-        Directory.CreateDirectory(paths.TargetMapsDirectory);
-        File.Copy(paths.AddonVpkPath, paths.TargetVpkPath, overwrite: true);
+        if (!string.Equals(Path.GetFullPath(vpkPath), Path.GetFullPath(paths.TargetVpkPath), StringComparison.OrdinalIgnoreCase))
+        {
+            Directory.CreateDirectory(paths.TargetMapsDirectory);
+            File.Copy(vpkPath, paths.TargetVpkPath, overwrite: true);
+        }
 
         var startInfo = new ProcessStartInfo
         {

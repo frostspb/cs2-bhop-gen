@@ -547,3 +547,27 @@ Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_
   in 1.1 s with `reachability: OK`.
 - Not done: the WPF window was not opened by the agent (user checks it); input fields stay editable
   while a pipeline runs (only commands are disabled); settings are not persisted (Stage 4.1).
+
+
+## 2026-12-25 - Stage 4.0b: icon, map catalog, build-all stages, settings
+
+- Icon: `launcher/tools/make_icon.ps1` draws the hazard_industrial-style icon from a vector
+  description at every size (16/32/48/256, PNG frames in a hand-built ICO container) ->
+  `Assets/AppIcon.ico`; `<ApplicationIcon>` + `<Resource>` for the window icon.
+- `MapCatalog` / `MapEntry`: addon `*.vpk` + `game\csgo\maps\bhop_*.vpk` merged by name, newest
+  first; editable ComboBox for the map name; the freshly built map is selected automatically;
+  `Cs2Launcher` got an explicit-VPK overload (launch from the game dir when the addon VPK is gone).
+- `BuildStage` / `StageParser` / `BuildPipeline` / `LauncherService` / `LogBuffer`: «Собрать всё (all)»,
+  stage derived from CLI log lines (`reachability`, `wrote`, `compiled:`, `published:`), 1 s elapsed
+  timer (`mm:ss`), `IsInputEnabled` locks the input panel while busy. `MainViewModel` split into
+  `MainViewModel.cs` (199) + `MainViewModel.Execution.cs` (255).
+- Settings: `LauncherSettings` / `SettingsStore` (`%LOCALAPPDATA%\BhopLauncher\settings.json`,
+  atomic write, malformed file -> defaults), `SteamLocator` (HKCU `SteamPath` ->
+  `libraryfolders.vdf` -> first library with `cs2.exe`), `OpenFolderDialog` via a `...` button.
+- Known limit (by decision, variant A): `compiler/runner.py` captures the resourcecompiler output,
+  so the log has no vrad3 lines; the compile stage is one step with a live timer.
+
+### Acceptance
+- `dotnet build` 0 warnings, `dotnet test` 82 passed (main session), Release build 0 warnings.
+- `scripts/package_launcher.ps1` OK; `Icon.ExtractAssociatedIcon` finds the icon in the published exe.
+- Not done: the user has not seen the new screen yet; no map compile, no `cs2.exe`.

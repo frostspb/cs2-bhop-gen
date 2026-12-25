@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:launcher="clr-namespace:BhopLauncher.Launcher"
         Title="CS2 Bhop Generator"
+        Icon="Assets/AppIcon.ico"
         Width="760"
         Height="620"
         MinWidth="640"
@@ -12,10 +13,11 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0">
+        <Grid Grid.Row="0" IsEnabled="{Binding IsInputEnabled}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -31,7 +33,14 @@
             </Grid.RowDefinitions>
 
             <TextBlock Grid.Row="0" Grid.Column="0" Text="Имя карты:" VerticalAlignment="Center" Margin="0,0,8,6" />
-            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding MapName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />
+            <ComboBox Grid.Row="0"
+                      Grid.Column="1"
+                      IsEditable="True"
+                      ItemsSource="{Binding Maps}"
+                      DisplayMemberPath="Name"
+                      SelectedItem="{Binding SelectedMapEntry}"
+                      Text="{Binding MapName, UpdateSourceTrigger=PropertyChanged}"
+                      Margin="0,0,0,6" />
 
             <TextBlock Grid.Row="1" Grid.Column="0" Text="Количество платформ:" VerticalAlignment="Center" Margin="0,0,8,6" />
             <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />
@@ -56,21 +65,44 @@
             </Grid>
 
             <TextBlock Grid.Row="6" Grid.Column="0" Text="Папка CS2:" VerticalAlignment="Center" Margin="0,0,8,0" />
-            <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding Cs2Root, UpdateSourceTrigger=PropertyChanged}" />
+            <Grid Grid.Row="6" Grid.Column="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" Text="{Binding Cs2Root, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Grid.Column="1" Content="..." Width="36" Margin="6,0,0,0" Click="OnBrowseCs2Root" ToolTip="Выбрать папку CS2" />
+            </Grid>
         </Grid>
 
         <WrapPanel Grid.Row="1" Margin="0,12,0,8">
             <Button Content="Сгенерировать .vmap" Command="{Binding GenerateVmapCommand}" Padding="10,4" Margin="0,0,8,4" />
             <Button Content="Собрать .vpk" Command="{Binding CompileVpkCommand}" Padding="10,4" Margin="0,0,8,4" />
+            <Button Content="Собрать всё (all)" Command="{Binding BuildAllCommand}" Padding="10,4" Margin="0,0,8,4" />
             <Button Content="Запустить в CS2" Command="{Binding LaunchCs2Command}" Padding="10,4" Margin="0,0,8,4" />
             <Button Content="Очистить старые .vpk" Command="{Binding CleanVpkCommand}" Padding="10,4" Margin="0,0,8,4" />
             <Button Content="Отмена" Command="{Binding CancelCommand}" Padding="10,4" Margin="0,0,8,4" />
         </WrapPanel>
 
-        <ProgressBar Grid.Row="2" Height="6" IsIndeterminate="{Binding IsBusy}" Margin="0,0,0,8" />
+        <ProgressBar Grid.Row="2"
+                     Height="10"
+                     Minimum="0"
+                     Maximum="100"
+                     IsIndeterminate="{Binding IsStageIndeterminate}"
+                     Value="{Binding StageProgress, Mode=OneWay}"
+                     Margin="0,0,0,6" />
+
+        <Grid Grid.Row="3" Margin="0,0,0,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="{Binding StageName}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" Text="{Binding ElapsedText}" FontFamily="Consolas" HorizontalAlignment="Right" VerticalAlignment="Center" />
+        </Grid>
 
         <TextBox x:Name="LogTextBox"
-                 Grid.Row="3"
+                 Grid.Row="4"
                  IsReadOnly="True"
                  AcceptsReturn="True"
                  TextWrapping="NoWrap"

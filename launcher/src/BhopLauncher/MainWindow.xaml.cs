@@ -1,6 +1,9 @@
+using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using BhopLauncher.Launcher;
+using Microsoft.Win32;
 
 namespace BhopLauncher;
 
@@ -11,7 +14,37 @@ public partial class MainWindow : Window
         InitializeComponent();
         var location = PythonResolver.Resolve(AppContext.BaseDirectory, null);
         IPythonRunner? runner = location is null ? null : new PythonRunner(location);
-        DataContext = new MainViewModel(runner, Confirm);
+        var viewModel = new MainViewModel(
+            runner,
+            Confirm,
+            settings: new SettingsStore(SettingsStore.DefaultPath));
+        DataContext = viewModel;
+        viewModel.LoadSettings();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        (DataContext as MainViewModel)?.SaveSettings();
+        base.OnClosing(e);
+    }
+
+    private void OnBrowseCs2Root(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel viewModel)
+        {
+            return;
+        }
+
+        var dialog = new OpenFolderDialog { Title = "Папка CS2" };
+        if (!string.IsNullOrWhiteSpace(viewModel.Cs2Root) && Directory.Exists(viewModel.Cs2Root))
+        {
+            dialog.InitialDirectory = viewModel.Cs2Root;
+        }
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            viewModel.SetCs2Root(dialog.FolderName);
+        }
     }
 
     private void OnLogTextChanged(object sender, TextChangedEventArgs e) => LogTextBox.ScrollToEnd();
