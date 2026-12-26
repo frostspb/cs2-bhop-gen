@@ -35,14 +35,19 @@
             </Grid.RowDefinitions>
 
             <TextBlock Grid.Row="0" Grid.Column="0" Text="Имя карты:" VerticalAlignment="Center" Margin="0,0,8,6" />
-            <ComboBox Grid.Row="0"
-                      Grid.Column="1"
-                      IsEditable="True"
-                      ItemsSource="{Binding Maps}"
-                      DisplayMemberPath="Name"
-                      SelectedItem="{Binding SelectedMapEntry}"
-                      Text="{Binding MapName, UpdateSourceTrigger=PropertyChanged}"
-                      Margin="0,0,0,6" />
+            <Grid Grid.Row="0" Grid.Column="1" Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ComboBox Grid.Column="0"
+                          IsEditable="True"
+                          ItemsSource="{Binding Maps}"
+                          DisplayMemberPath="Name"
+                          SelectedItem="{Binding SelectedMapEntry}"
+                          Text="{Binding MapName, UpdateSourceTrigger=PropertyChanged}" />
+                <Button Grid.Column="1" Content="📁" Width="36" Margin="6,0,0,0" Command="{Binding OpenMapsFolderCommand}" ToolTip="Открыть папку карт" />
+            </Grid>
 
             <TextBlock Grid.Row="1" Grid.Column="0" Text="Количество платформ:" VerticalAlignment="Center" Margin="0,0,8,6" />
             <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding Count, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,6" />

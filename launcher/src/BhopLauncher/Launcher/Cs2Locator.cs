@@ -22,13 +22,17 @@ public static class Cs2Locator
     public static bool IsDefaultRoot(string? root) =>
         string.Equals(NormalizeRoot(root), DefaultRoot, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Addon map source directory (<c>content\csgo_addons\bhop_ai\maps</c>).</summary>
+    public static string AddonMapsDirectory(string? root) =>
+        Path.Combine(NormalizeRoot(root), "content", "csgo_addons", AddonName, "maps");
+
     /// <summary>Directories that hold addon / published VPK files.</summary>
     public static IReadOnlyList<string> MapDirectories(string? root)
     {
         var normalized = NormalizeRoot(root);
         return
         [
-            Path.Combine(normalized, "content", "csgo_addons", AddonName, "maps"),
+            AddonMapsDirectory(normalized),
             Path.Combine(normalized, "game", "csgo", "maps"),
         ];
     }
@@ -37,7 +41,7 @@ public static class Cs2Locator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mapName);
         var normalized = NormalizeRoot(root);
-        var addonMaps = Path.Combine(normalized, "content", "csgo_addons", AddonName, "maps");
+        var addonMaps = AddonMapsDirectory(normalized);
         var targetMaps = Path.Combine(normalized, "game", "csgo", "maps");
         return new Cs2Paths(
             normalized,

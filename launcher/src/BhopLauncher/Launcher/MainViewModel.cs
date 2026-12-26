@@ -37,17 +37,20 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         string? cs2Root = null,
         SettingsStore? settings = null,
         Func<string?>? locateCs2Root = null,
-        ISoundNotifier? sound = null)
+        ISoundNotifier? sound = null,
+        Action<string>? openMapsFolder = null)
     {
         _confirm = confirm;
         _syncContext = SynchronizationContext.Current;
         _settings = settings;
         _locateCs2Root = locateCs2Root ?? (() => SteamLocator.FindCs2Root());
         _sound = sound;
+        _openMapsFolder = openMapsFolder ?? MapsFolder.OpenDirectory;
         _service = new LauncherService(runner);
         _cs2Root = Cs2Locator.NormalizeRoot(cs2Root);
 
         RandomizeSeedCommand = new RelayCommand(RandomizeSeed, () => !IsBusy);
+        OpenMapsFolderCommand = new RelayCommand(OpenMapsFolder, () => !IsBusy);
         GenerateVmapCommand = new RelayCommand(() => _ = GenerateVmapAsync(), () => !IsBusy);
         CompileVpkCommand = new RelayCommand(() => _ = CompileVpkAsync(), () => !IsBusy);
         BuildAllCommand = new RelayCommand(() => _ = BuildAllAsync(), () => !IsBusy);
@@ -57,6 +60,7 @@ public sealed partial class MainViewModel : INotifyPropertyChanged
         _commands =
         [
             RandomizeSeedCommand,
+            OpenMapsFolderCommand,
             GenerateVmapCommand,
             CompileVpkCommand,
             BuildAllCommand,

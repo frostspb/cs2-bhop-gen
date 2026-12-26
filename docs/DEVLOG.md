@@ -606,3 +606,34 @@ Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_
   streaming log and the completion sound all work.
 - Open: VIS3 dominates the build (Stage 5); the map was compiled without a lightmap resolution volume
   (`WARNING! No lightmap resolution volumes set`).
+
+## 2026-12-26 - Stage 5.2: open maps folder button + VIS3 measurement (5.1)
+
+- Launcher: square `📁` button next to «Имя карты» (same nested-grid pattern as the Seed row),
+  `OpenMapsFolderCommand` (`MainViewModel.Folder.cs`, disabled while busy) ->
+  `MapsFolder.ForRoot(cs2Root)` = `<root>\content\csgo_addons\bhop_ai\maps`, created on demand and
+  opened in Explorer. The directory logic lives in one place: `Cs2Locator.AddonMapsDirectory` /
+  `AddonName`, reused by `MapCatalog`. The side effect is an injected `Action<string>` (default
+  `MapsFolder.OpenDirectory`), so the command is unit-tested without starting Explorer.
+- `dotnet build` 0 warnings, `dotnet test` 113 passed, `scripts/package_launcher.ps1` OK.
+  The installed MSBuild (SDK 10.0.401) rejects `-output-format concise`; use `--nologo -v q`.
+
+### VIS3 measurement (hypothesis "decor/skyline create most clusters" - falsified)
+- Same course (`--count 4`, seed 0), three variants, one compile each (logs in
+  `%LOCALAPPDATA%\Temp\opencode\rc_bhop_vis_*.log`); `emit_decor` / `emit_skyline` were monkeypatched
+  through the `bhop_gen.layouts` package attribute, no generator change.
+
+  | Variant | Unique meshes | Clusters | LOS Scan | Merge | Visibility |
+  |---|---|---|---|---|---|
+  | Full (`bhop_stage45`) | 58 | 382,758 | 514 s | 269 s | 886 s |
+  | No decor | 53 | 382,431 | 490 s | 250 s | 839 s |
+  | No decor + no skyline | 19 | 104,866 | 401 s | 469 s | 933 s |
+
+- Decor contributes ~0% of the clusters; removing decor AND skyline cuts the clusters 3.6x and the
+  rays 2.8x but the visibility time stays ~15 min (merging to the 4,096 target gets slower).
+  `func_detail` / `func_viscluster` / `func_occluder` do not exist in the CS2 FGDs (`csgo.fgd` keeps
+  only `@exclude func_detail_blocker`, `base.fgd` has `func_detail_blocker` + `func_instance`),
+  `markup_volumes.fgd` is nav/markup only, `worldspawn` has no vis keys, `resourcecompiler --help`
+  exposes no vis flags. So neither entity isolation nor cluster count is the lever.
+- Working hypothesis for the next probe: the course is open air, so almost every cluster pair sees
+  every other; a closed hall around the course is to be measured next.
