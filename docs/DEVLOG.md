@@ -637,3 +637,24 @@ Closes DESIGN "Generator" item 4 (off the jump path; no props, no `env_particle_
   exposes no vis flags. So neither entity isolation nor cluster count is the lever.
 - Working hypothesis for the next probe: the course is open air, so almost every cluster pair sees
   every other; a closed hall around the course is to be measured next.
+
+### Closed-box probe (`bhop_box_test`, 4 platforms) - second hypothesis falsified too
+- A dense closed box around a 4-platform course: VIS3 = 1245.8 s (~20:45), slower than the open map
+  (886 s). Closing the hall does not cut the cluster-pair visibility work; it only adds enclosing
+  geometry that sees the whole course.
+- Decision (user, 2026-12-26): Stage 5.1 is closed as not solvable on our side. No vis entities in
+  the CS2 FGDs, decor is neutral, a hall is worse. The open-sky style with skyline towers stays;
+  ~15 min is the expected build time for now. The probe map was deleted from the addon folder.
+
+## 2026-12-26 - Stage 5.3: "Запустить в CS2" after a standalone `compile`
+
+- Symptom: after «Собрать .vpk» the launcher reported «.vpk для карты не найден» although the VPK
+  existed. Cause: resourcecompiler writes `<root>\game\csgo_addons\bhop_ai\maps\<name>.vpk`
+  (`compiler/runner.py`), while `Cs2Locator` searched only `content\csgo_addons\bhop_ai\maps`
+  (.vmap / preview) and `game\csgo\maps`; only the Python `all` command publishes to `game\csgo\maps`.
+- Fix: third directory `Cs2Locator.BuiltVpkDirectory` + `Cs2Paths.BuiltVpkPath`, part of
+  `MapDirectories` (so `MapCatalog` and `VpkCleaner` see it too). New `VpkResolver`: newest VPK
+  among built / content addon / target by `LastWriteTimeUtc`; copied into `game\csgo\maps` when the
+  target is missing or older. `Cs2Launcher.Launch(root, name, ct)` and `MainViewModel.Execution`
+  go through it. Python side unchanged.
+- `dotnet build` 0 warnings, `dotnet test` 120 passed (+7), `scripts/package_launcher.ps1` OK.

@@ -229,7 +229,25 @@ public sealed class MainViewModelFeatureTests : IDisposable
         await vm.LaunchCs2Async();
 
         Assert.Contains(".vpk для карты bhop_missing не найден", vm.Log);
+        Assert.Contains(Cs2Locator.BuiltVpkDirectory(_temp), vm.Log);
         Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task LaunchCs2Async_WhenOnlyBuiltVpkExists_PublishesItBeforeLaunch()
+    {
+        using var scope = new NoSyncContext();
+        var paths = Cs2Locator.Locate(_temp, "bhop_built");
+        Directory.CreateDirectory(Path.GetDirectoryName(paths.BuiltVpkPath)!);
+        await File.WriteAllTextAsync(paths.BuiltVpkPath, "built");
+        var vm = new MainViewModel(null, null, _temp) { MapName = "bhop_built" };
+
+        await vm.LaunchCs2Async();
+
+        Assert.True(File.Exists(paths.TargetVpkPath));
+        Assert.Equal("built", await File.ReadAllTextAsync(paths.TargetVpkPath));
+        Assert.DoesNotContain(".vpk для карты bhop_built не найден", vm.Log);
+        Assert.Contains("cs2.exe", vm.Log);
     }
 
     [Fact]

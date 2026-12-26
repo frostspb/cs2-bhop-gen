@@ -16,8 +16,9 @@ public static class MapCatalog
     public static IReadOnlyList<MapEntry> Scan(string cs2Root)
     {
         var directories = Cs2Locator.MapDirectories(cs2Root);
-        var addonFiles = IndexByName(CollectFiles(directories[0], AddonPattern));
-        var gameFiles = IndexByName(CollectFiles(directories[1], PublishedPattern));
+        var builtFiles = CollectFiles(directories[0], AddonPattern);
+        var addonFiles = IndexByName([.. builtFiles, .. CollectFiles(directories[1], AddonPattern)]);
+        var gameFiles = IndexByName(CollectFiles(directories[2], PublishedPattern));
 
         var names = new HashSet<string>(addonFiles.Keys, StringComparer.OrdinalIgnoreCase);
         names.UnionWith(gameFiles.Keys);
@@ -93,7 +94,11 @@ public static class MapCatalog
         var result = new Dictionary<string, FileInfo>(StringComparer.OrdinalIgnoreCase);
         foreach (var file in files)
         {
-            result[Path.GetFileNameWithoutExtension(file.Name)] = file;
+            var name = Path.GetFileNameWithoutExtension(file.Name);
+            if (!result.TryGetValue(name, out var existing) || file.LastWriteTimeUtc > existing.LastWriteTimeUtc)
+            {
+                result[name] = file;
+            }
         }
 
         return result;

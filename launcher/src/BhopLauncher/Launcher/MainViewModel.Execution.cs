@@ -17,12 +17,10 @@ public sealed partial class MainViewModel
         var request = BuildRequest();
         request.Validate();
         var paths = Cs2Locator.Locate(Cs2Root, request.Name);
-        var vpkPath = File.Exists(paths.AddonVpkPath)
-            ? paths.AddonVpkPath
-            : File.Exists(paths.TargetVpkPath) ? paths.TargetVpkPath : null;
+        var vpkPath = VpkResolver.EnsurePublished(paths);
         if (vpkPath is null)
         {
-            AppendLog($"Ошибка: .vpk для карты {request.Name} не найден ({paths.AddonVpkPath} или {paths.TargetVpkPath}). Сначала соберите карту.");
+            AppendLog($"Ошибка: .vpk для карты {request.Name} не найден ({paths.BuiltVpkPath}, {paths.AddonVpkPath} или {paths.TargetVpkPath}). Сначала соберите карту.");
             return Task.FromResult(OperationOutcome.Failure);
         }
 
